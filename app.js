@@ -61,7 +61,7 @@ $("vehicleQuick").onclick=()=>{$("settings").hidden=false;$("settings").scrollIn
 
 $("saveSettings").onclick=()=>{try{let saved=saveConfig();$("settings").hidden=true;status(saved?"Ajustes guardados. Recalcula la ruta para aplicarlos.":"Ajustes aplicados, pero no fue posible guardarlos.");if(routes.length)recompute()}catch(e){status(e.message,true)}};
 $("clear").onclick=()=>{if(busy||addressBusy||calculatingOrigin)return;cancelOriginGPS();originMode="gps";gpsStamp=0;resetAddress("origin");resetAddress("dest");clearRoutes();Object.values(markers).forEach(m=>map.removeLayer(m));markers={};points={};$("originLabel").textContent=$("destLabel").textContent="Sin seleccionar";selectedPoint="dest";$("maphint").textContent="Selecciona el destino o cambia el origen.";$("originLabel").textContent="Obteniendo mi ubicación…";locateOrigin()};
-async function json(url,options={}){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);try{const res=await fetch(url,{...options,signal:ctrl.signal});if(!res.ok)throw Error("Servicio externo: HTTP "+res.status);return await res.json()}finally{clearTimeout(timer)}}
+async function json(url,options={}){const {timeout=25000,...fetchOptions}=options;const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeout);try{const res=await fetch(url,{...fetchOptions,signal:ctrl.signal});if(!res.ok)throw Error("Servicio externo: HTTP "+res.status);return await res.json()}finally{clearTimeout(timer)}}
 let addressBusy=false,lastAddressRequest=0;
 const addressCache=new Map();
 let suggestionTimers={},suggestionTokens={origin:0,dest:0};
@@ -247,7 +247,20 @@ function sampleRoute(route){
   for(let i=0;i<=n;i++){const target=s*i/n;while(j<raw.length-1&&raw[j].s<target)j++;const a=raw[j-1],b=raw[j],f=Math.max(0,Math.min(1,(target-a.s)/(b.s-a.s)));out.push({s:target,t:a.t+f*(b.t-a.t),c:a.c.map((v,k)=>v+f*(b.c[k]-v)),z:0})}
   return out
 }
-async function elevations(samples){let all=[];for(let i=0;i<samples.length;i+=100){const batch=samples.slice(i,i+100),lat=batch.map(x=>x.c[1].toFixed(5)).join(","),lon=batch.map(x=>x.c[0].toFixed(5)).join(",");const data=await json("https://api.open-meteo.com/v1/elevation?latitude="+lat+"&longitude="+lon);if(!Array.isArray(data.elevation)||data.elevation.length!==batch.length||data.elevation.some(z=>!Number.isFinite(z)))throw Error("Elevación incompleta");all.push(...data.elevation)}for(let i=0;i<samples.length;i++)samples[i].z=i===0||i===samples.length-1?all[i]:(all[i-1]+2*all[i]+all[i+1])/4}
+const elevationCache=new Map();
+async function elevations(samples){
+ const keys=samples.map(x=>x.c[1].toFixed(5)+","+x.c[0].toFixed(5)),missing=[...new Set(keys.filter(k=>!elevationCache.has(k)))],batches=[];
+ for(let i=0;i<missing.length;i+=100)batches.push(missing.slice(i,i+100));
+ for(let i=0;i<batches.length;i+=3)await Promise.all(batches.slice(i,i+3).map(async batch=>{
+  const coords=batch.map(k=>k.split(",")),lat=coords.map(x=>x[0]).join(","),lon=coords.map(x=>x[1]).join(",");
+  const data=await json("https://api.open-meteo.com/v1/elevation?latitude="+lat+"&longitude="+lon,{timeout:8000});
+  if(!Array.isArray(data.elevation)||data.elevation.length!==batch.length||data.elevation.some(z=>!Number.isFinite(z)))throw Error("Elevación incompleta");
+  batch.forEach((k,j)=>elevationCache.set(k,data.elevation[j]))
+ }));
+ const all=keys.map(k=>elevationCache.get(k));if(all.some(z=>!Number.isFinite(z)))throw Error("Elevación incompleta");
+ for(let i=0;i<samples.length;i++)samples[i].z=i===0||i===samples.length-1?all[i]:(all[i-1]+2*all[i]+all[i+1])/4;
+ while(elevationCache.size>12000)elevationCache.delete(elevationCache.keys().next().value)
+}
 function toggleBusy(v){busy=v;for(const id of ["calculate","clear","gpsBtn","originBtn","destBtn","searchOrigin","searchDest","saveSettings"])$(id).disabled=v;$("calculate").textContent=v?"Calculando…":"Calcular rutas"}
 $("calculate").onclick=async()=>{if(busy||addressBusy||calculatingOrigin)return;if(!points.dest){status("Selecciona el destino.",true);return}
   if(originMode==="gps"&&(!points.origin||Date.now()-gpsStamp>30000||gpsPending)){
@@ -260,7 +273,7 @@ $("calculate").onclick=async()=>{if(busy||addressBusy||calculatingOrigin)return;
   status("Consultando rutas de carretera…");const path=[points.origin,points.dest].map(x=>x[1]+","+x[0]).join(";");
   let available;if(tomtomKey()){available=await getTomtomRoutes(points.origin,points.dest)}else{const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=true&steps=true&overview=full&geometries=geojson");if(data.code!=="Ok"||!data.routes?.length)throw Error("No se encontró ruta vehicular.");available=data.routes}
   const next=[];for(const [i,r] of available.slice(0,3).entries()){status("Consultando altitud de la ruta "+(i+1)+"…");const samples=r.samples||sampleRoute(r);let elevation=true;try{await sampledElevation(samples)}catch{elevation=false;samples.forEach(x=>x.z=0)}next.push({route:r,samples,elevation,result:simulate(samples,p),p})}routes=next;
-  chosen=bestIndex();render();status(routes.length+" ruta(s) calculada(s). "+(routes.every(x=>x.elevation)?"Elevación incluida.":"Hay rutas sin elevación: escenario plano."));$("routes").scrollIntoView({block:"start",behavior:"smooth"});$("maphint").textContent="Verde: ruta seleccionada · gris: alternativas.";
+  chosen=bestIndex();render();status(routes.length+" ruta(s) calculada(s). "+(routes.every(x=>x.elevation)?"Elevación incluida.":"Hay rutas sin elevación: escenario plano."));$("routes").scrollIntoView({block:"start",behavior:"smooth"});$("maphint").textContent="Azul: ruta seleccionada · gris: alternativas.";
 }catch(e){status("No se pudo calcular: "+e.message+". Intenta nuevamente o cambia los puntos.",true)}finally{toggleBusy(false)}};
 function bestIndex(){const available=routes.map((r,i)=>({r,i})).filter(x=>x.r.result.unserved<1e-6);const candidates=available.length?available:routes.map((r,i)=>({r,i}));return candidates.reduce((a,b)=>b.r.result.draw+b.r.result.unserved<a.r.result.draw+a.r.result.unserved?b:a).i}
 function recompute(){if(busy||!routes.length)return;try{const p=config();stopNav();routes.forEach(r=>{r.p=p;r.result=simulate(r.samples,p)});chosen=bestIndex();render();status("Estimaciones recalculadas con los ajustes actuales.")}catch(e){status(e.message,true)}}
@@ -288,13 +301,19 @@ function updateExternalNavigation(){
 function render(){
   $("routes").hidden=false;const out=$("routeList");out.replaceChildren();lines.forEach(l=>map.removeLayer(l));lines=[];
   const best=bestIndex(),fastest=routes.reduce((a,r,i)=>r.result.elapsed<routes[a].result.elapsed?i:a,0);
-  routes.forEach((r,i)=>{const b=document.createElement("button");b.className="routecard"+(chosen===i?" selected":"");const l=document.createElement("div"),sub=document.createElement("span"),v=document.createElement("strong");l.textContent="Ruta "+(i+1)+(i===best&&r.result.unserved<1e-6?" · Menor consumo":"")+(i===fastest?" · Más rápida":"");sub.textContent=fmt(r.route.distance/1000)+" km · "+minutes(r.result.elapsed)+(r.elevation?"":" · sin altitud")+(r.result.unserved>1e-6?" · batería insuficiente":"");l.append(sub);v.textContent=fmt(r.result.draw+r.result.unserved,2)+" kWh"+(r.result.unserved>1e-6?" requeridos":"");b.append(l,v);b.onclick=()=>{if(watch!==null)stopNav();chosen=i;render()};out.append(b);const line=L.geoJSON(r.route.geometry,{style:{color:chosen===i?"#087f65":"#8ca2a9",weight:chosen===i?7:4,opacity:chosen===i?.95:.65}}).addTo(map);line.on("click",e=>{L.DomEvent.stopPropagation(e);if(!busy&&watch===null){stopNav();chosen=i;render()}});lines.push(line)});
+  routes.forEach((r,i)=>{const b=document.createElement("button");b.className="routecard"+(chosen===i?" selected":"");const l=document.createElement("div"),sub=document.createElement("span"),v=document.createElement("strong");l.textContent="Ruta "+(i+1)+(i===best&&r.result.unserved<1e-6?" · Menor consumo":"")+(i===fastest?" · Más rápida":"");sub.textContent=fmt(r.route.distance/1000)+" km · "+minutes(r.result.elapsed)+(r.elevation?"":" · sin altitud")+(r.result.unserved>1e-6?" · batería insuficiente":"");l.append(sub);v.textContent=fmt(r.result.draw+r.result.unserved,2)+" kWh"+(r.result.unserved>1e-6?" requeridos":"");b.append(l,v);b.onclick=()=>{if(watch!==null)stopNav();chosen=i;render()};out.append(b);const line=L.geoJSON(r.route.geometry,{style:{color:chosen===i?"#2478ed":"#9bafc4",weight:chosen===i?8:4,opacity:chosen===i?.95:.65}}).addTo(map);line.on("click",e=>{L.DomEvent.stopPropagation(e);if(!busy&&watch===null){stopNav();chosen=i;render()}});lines.push(line)});
   lines[chosen].bringToFront();if(watch===null)map.fitBounds(lines[chosen].getBounds(),{padding:[25,25]});
   const r=routes[chosen],x=r.result,km=r.route.distance/1000;
   metrics("metrics",[["Consumo neto",fmt(x.draw,2)+" kWh"],["Consumo medio",fmt(x.draw/km*100,1)+" kWh/100 km"],["Batería al llegar",fmt(x.soc,1)+" %"],["Tiempo simulado",minutes(x.elapsed)],["Distancia",fmt(km)+" km"],["Regeneración",fmt(x.regen,2)+" kWh"],["Desnivel negativo",r.elevation?fmt(x.down,0)+" m":"N/D"],["Desnivel positivo",r.elevation?fmt(x.up,0)+" m":"N/D"],["Costo equivalente",x.draw>=0?"$"+fmt(x.draw*r.p.price,0):"No aplica"],["Auxiliares",fmt(x.aux,2)+" kWh"]]);
-  const warnings=[];if(r.route.provider!=="TomTom")warnings.push("Modo gratuito: no hay límites por tramo ni tráfico en vivo confirmados.");if(!r.elevation)warnings.push("Sin datos de altitud: cálculo en terreno plano.");if(routes.some(z=>!z.elevation)&&routes.length>1)warnings.push("La comparación energética puede no ser válida si falta altitud.");if(x.unserved>1e-6)warnings.push("La carga inicial no alcanza: faltan al menos "+fmt(x.unserved,2)+" kWh. El consumo mostrado está limitado por la batería.");const warning=$("warning");warning.textContent=warnings.join(" ");warning.className=warnings.length?"notice":"";
-  if(r.elevation)plot("elevationChart",x.trace,"alt","m");else $("elevationChart").textContent="Elevación no disponible.";plot("batteryChart",x.trace,"soc","%");
+  const warnings=[];if(r.route.provider!=="TomTom")warnings.push("Modo gratuito: no hay límites por tramo ni tráfico en vivo confirmados.");if(r.elevationPending)warnings.push("Calculando pendientes: energía provisional.");else if(!r.elevation)warnings.push("Sin datos de altitud: cálculo en terreno plano.");if(routes.some(z=>!z.elevation)&&routes.length>1)warnings.push("La comparación energética puede no ser válida si falta altitud.");if(x.unserved>1e-6)warnings.push("La carga inicial no alcanza: faltan al menos "+fmt(x.unserved,2)+" kWh. El consumo mostrado está limitado por la batería.");const warning=$("warning");warning.textContent=warnings.join(" ");warning.className=warnings.length?"notice":"";
+  if(r.elevation)plot("elevationChart",x.trace,"alt","m");else $("elevationChart").textContent=r.elevationPending?"Calculando elevación…":"Elevación no disponible.";plot("batteryChart",x.trace,"soc","%");
   $("routeVehicle").textContent=vehicleName(r.p.vehicleId);$("calModeLabel").textContent=(r.p.regenMode==="high"?"Alto":"Estándar")+" · "+fmt(r.p.regen*100,0)+"% de eficiencia estimada";updateExternalNavigation();renderTraffic(r);const steps=$("steps");steps.replaceChildren();for(const leg of r.route.legs)for(const step of leg.steps){const li=document.createElement("li");li.textContent=instruction(step)+" · "+fmt(step.distance/1000,2)+" km";steps.append(li)}
+}
+function drawDriveRoute(r){
+ lines.forEach(l=>map.removeLayer(l));lines=[];
+ const border=L.geoJSON(r.route.geometry,{interactive:false,style:{color:"#fff",weight:12,opacity:.95}}).addTo(map);
+ const line=L.geoJSON(r.route.geometry,{interactive:false,style:{color:"#2478ed",weight:8,opacity:1}}).addTo(map);lines.push(line,border);line.bringToFront();
+ for(const seg of r.route.segments||[]){if(!seg.incident&&!seg.congestion)continue;lines.push(L.polyline(seg.coords.map(c=>[c[1],c[0]]),{color:seg.incident?"#d64545":"#f4a322",weight:8,opacity:.9,interactive:false}).addTo(map))}
 }
 function renderTraffic(r){
   const info=$("trafficInfo");info.replaceChildren();const route=r.route,enabled=route.provider==="TomTom";
