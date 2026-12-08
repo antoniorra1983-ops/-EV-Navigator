@@ -1,7 +1,7 @@
 "use strict";
 let activeTomtomKey="";
 function tomtomKey(){return activeTomtomKey}
-async function ttRequest(url,params){const q=new URLSearchParams(params);q.set("key",tomtomKey());try{return await json(url+"?"+q)}catch(e){throw Error("TomTom: "+e.message+". Revisa la clave o cuota gratuita.")}}
+async function ttRequest(url,params,options={}){const q=new URLSearchParams(params);q.set("key",tomtomKey());try{return await json(url+"?"+q,options)}catch(e){throw Error("TomTom: "+e.message+". Revisa la clave o cuota gratuita.")}}
 async function tomtomSearch(q,suggest=false){
  const data=await ttRequest("https://api.tomtom.com/search/2/search/"+encodeURIComponent(q)+".json",{countrySet:"CL",language:"es-ES",limit:"8",typeahead:String(suggest)});
  return (data.results||[]).filter(x=>x.position&&Number.isFinite(x.position.lat)&&Number.isFinite(x.position.lon)).map(x=>({lat:x.position.lat,lon:x.position.lon,label:[x.poi?.name,x.address?.freeformAddress].filter(Boolean).join(" · "),road:x.address?.streetName||x.poi?.name,number:x.address?.streetNumber,source:"TomTom",interpolated:x.type==="Address Range"}))
@@ -32,7 +32,7 @@ async function getTomtomRoutes(origin,dest,options={}){
  for(const v of ["traffic","speedLimit","tollRoad","carpool","lowEmissionZone","unpaved","ferry"])q.append("sectionType",v);
  for(const v of ["travelTime","distance"])q.append("extendedRouteRepresentation",v);
  if(document.getElementById("avoidTolls").checked)q.append("avoid","tollRoads");if(document.getElementById("avoidHighways").checked)q.append("avoid","motorways");
- const data=await ttRequest("https://api.tomtom.com/routing/1/calculateRoute/"+origin.join(",")+":"+dest.join(",")+"/json",q);
+ const data=await ttRequest("https://api.tomtom.com/routing/1/calculateRoute/"+origin.join(",")+":"+dest.join(",")+"/json",q,{timeout:options.single?12000:25000});
  if(!data.routes?.length)throw Error("No se encontró ruta");return data.routes.map(tomtomRouteShape)
 }
 async function sampledElevation(samples){
