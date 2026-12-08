@@ -57,6 +57,7 @@ function switchVehicle(id){if(busy||watch!==null){setVehicleSelectors(selectedVe
 $("brand").onchange=()=>switchVehicle(vehicleOptions($("brand").value)[0].id);
 $("modelName").onchange=()=>switchVehicle(vehicleOptions($("brand").value,$("modelName").value)[0].id);
 $("model").onchange=()=>switchVehicle($("model").value);
+$("vehicleQuick").onclick=()=>{$("settings").hidden=false;$("settings").scrollIntoView({behavior:"smooth",block:"start"})};
 
 $("saveSettings").onclick=()=>{try{let saved=saveConfig();$("settings").hidden=true;status(saved?"Ajustes guardados. Recalcula la ruta para aplicarlos.":"Ajustes aplicados, pero no fue posible guardarlos.");if(routes.length)recompute()}catch(e){status(e.message,true)}};
 $("clear").onclick=()=>{if(busy||addressBusy||calculatingOrigin)return;cancelOriginGPS();originMode="gps";gpsStamp=0;resetAddress("origin");resetAddress("dest");clearRoutes();Object.values(markers).forEach(m=>map.removeLayer(m));markers={};points={};$("originLabel").textContent=$("destLabel").textContent="Sin seleccionar";selectedPoint="dest";$("maphint").textContent="Selecciona el destino o cambia el origen.";$("originLabel").textContent="Obteniendo mi ubicación…";locateOrigin()};
