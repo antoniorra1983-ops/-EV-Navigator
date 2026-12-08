@@ -11,7 +11,7 @@ function simulate(points,p){
     const work=(p.mass*9.81*(p.crr*Math.cos(slope)*d+dz)+air*d+0.5*p.mass*(v*v-prev*prev))/3600000;
     const drive=Math.max(0,work)/p.eff,rec=Math.min(Math.max(0,-work)*p.regen,p.regenKW*dt/3600),extra=p.aux*dt/3600;
     const requested=drive+extra-rec;const actual=Math.max(-Math.max(0,p.capacity-soc),Math.min(soc,requested));
-    unserved+=Math.max(0,requested-soc);soc-=actual;draw+=actual;traction+=drive;aux+=extra;regen+=Math.max(0,drive+extra-actual);elapsed+=dt;prev=v;
+    unserved+=Math.max(0,requested-soc);soc-=actual;draw+=actual;traction+=drive;aux+=extra;regen+=Math.min(rec,Math.max(0,drive+extra-actual));elapsed+=dt;prev=v;
     trace.push({km:b.s/1000,alt:b.z,soc:soc/p.capacity*100,kwh:draw,speed:v*3.6});
   }
   const stop=Math.min(0.5*p.mass*prev*prev/3600000*p.regen,p.regenKW*10/3600,p.capacity-soc);
