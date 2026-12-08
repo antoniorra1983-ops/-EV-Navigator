@@ -23,39 +23,70 @@ $("clear").onclick=()=>{if(busy||addressBusy)return;resetAddress("origin");reset
 async function json(url,options={}){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);try{const res=await fetch(url,{...options,signal:ctrl.signal});if(!res.ok)throw Error("Servicio externo: HTTP "+res.status);return await res.json()}finally{clearTimeout(timer)}}
 let addressBusy=false,lastAddressRequest=0;
 const addressCache=new Map();
-const geocoder="https://nominatim.openstreetmap.org/search";
 function resetAddress(k){$(k+"Address").value="";$(k+"Results").replaceChildren()}
+function norm(q){return String(q||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()}
+function expandAddress(q){return q.trim().replace(/\b(?:av|avda)\.?\s+/gi,"Avenida ").replace(/\b(?:psje|pje|psj)\.?\s+/gi,"Pasaje ").replace(/\bsta\.?\s+/gi,"Santa ").replace(/\bsto\.?\s+/gi,"Santo ").replace(/(?:#|n[°º])\s*(?=\d)/gi,"").replace(/\s+/g," ")}
+function rankAddress(rows,street,city,number){
+  const words=norm(street).split(" ").filter(w=>w&&!["avenida","calle","pasaje","de","del","la","el","los","las"].includes(w));
+  const locality=norm(city);
+  for(const r of rows){
+    const text=norm(r.label),tokens=norm(r.road||r.label).split(" "),matches=words.filter(w=>tokens.includes(w)).length;
+    const cityMatch=!locality||locality.split(" ").every(w=>text.split(" ").includes(w));
+    r.exactNumber=!!number&&norm(r.number)===norm(number);
+    r.score=(words.length?matches/words.length*50:0)+(cityMatch?30:0)+(r.exactNumber?80:0)+(r.road?5:0);
+    r.approx=!!number&&(!r.exactNumber||matches<words.length||!cityMatch);
+  }
+  return rows.filter(r=>Number.isFinite(r.lat)&&Number.isFinite(r.lon)).sort((a,b)=>b.score-a.score).filter((r,i,a)=>!a.slice(0,i).some(x=>norm(x.label)===norm(r.label)&&Math.abs(x.lat-r.lat)<.001&&Math.abs(x.lon-r.lon)<.001)).slice(0,10)
+}
+async function nominatimSearch(params){
+  const delay=Math.max(0,1250-(Date.now()-lastAddressRequest));if(delay)await new Promise(r=>setTimeout(r,delay));lastAddressRequest=Date.now();
+  const data=await json("https://nominatim.openstreetmap.org/search?"+new URLSearchParams({...params,format:"jsonv2",countrycodes:"cl",limit:"8",addressdetails:"1","accept-language":"es"}),{referrerPolicy:"strict-origin-when-cross-origin"});
+  if(!Array.isArray(data))throw Error("Respuesta inválida");
+  return data.map(f=>({lat:Number(f.lat),lon:Number(f.lon),label:f.display_name,road:f.address?.road||f.address?.pedestrian||f.name,number:f.address?.house_number,source:"Nominatim"}))
+}
+async function photonSearch(q){
+  const data=await json("https://photon.komoot.io/api/?"+new URLSearchParams({q,countrycode:"CL",limit:"10"}));
+  if(!Array.isArray(data.features))throw Error("Respuesta inválida");
+  return data.features.filter(f=>f.properties?.countrycode?.toUpperCase()==="CL"&&f.geometry?.type==="Point").map(f=>{
+    const p=f.properties,road=p.street||p.name||"",label=[p.name,[p.street,p.housenumber].filter(Boolean).join(" "),p.district,p.city,p.county,p.state].filter(Boolean);
+    if(!p.street&&p.housenumber)label[0]=[p.name,p.housenumber].filter(Boolean).join(" ");
+    return {lat:Number(f.geometry.coordinates[1]),lon:Number(f.geometry.coordinates[0]),label:[...new Set(label)].join(", "),road,number:p.housenumber,source:"Photon"}
+  })
+}
 async function search(k){
   if(busy||addressBusy)return;
-  const input=$(k+"Address"),q=input.value.trim(),out=$(k+"Results");
+  const input=$(k+"Address"),raw=input.value.trim(),city=$(k+"City").value.trim(),out=$(k+"Results");
   out.replaceChildren();
-  if(q.length<3){out.textContent="Escribe una calle, comuna o lugar (al menos 3 caracteres).";return}
-  addressBusy=true;$("searchOrigin").disabled=$("searchDest").disabled=true;
-  out.textContent="Buscando dirección…";
+  const coordinate=raw.match(/^(-?\d{1,2}(?:\.\d+)?)[,\s]+(-?\d{1,3}(?:\.\d+)?)$/);
+  if(coordinate){const lat=Number(coordinate[1]),lon=Number(coordinate[2]);if(Math.abs(lat)<=90&&Math.abs(lon)<=180){setPoint(k,[lat,lon],coord([lat,lon]));input.value=raw;map.setView([lat,lon],16);return}}
+  if(raw.length<3){out.textContent="Escribe una calle o lugar (al menos 3 caracteres).";return}
+  const parts=expandAddress(raw).split(",").map(x=>x.trim()).filter(Boolean);
+  const streetFull=parts[0]||raw,locality=city||parts.slice(1).join(", "),m=streetFull.match(/\s+(\d+[a-z]?)$/i),number=m?m[1]:"",street=m?streetFull.slice(0,m.index):streetFull;
+  const q=[streetFull,locality].filter(Boolean).join(", ");
+  addressBusy=true;$("searchOrigin").disabled=$("searchDest").disabled=true;out.textContent="Buscando direcciones…";
   try{
-    const cacheKey=q.toLocaleLowerCase("es-CL").replace(/\s+/g," ");
-    let data=addressCache.get(cacheKey);
+    const cacheKey=norm(q);let data=addressCache.get(cacheKey),partial=false;
     if(!data){
-      const delay=Math.max(0,1200-(Date.now()-lastAddressRequest));
-      if(delay)await new Promise(r=>setTimeout(r,delay));
-      lastAddressRequest=Date.now();
-      const params=new URLSearchParams({q,format:"jsonv2",countrycodes:"cl",limit:"5","accept-language":"es"});
-      data=await json(geocoder+"?"+params.toString(),{referrerPolicy:"strict-origin-when-cross-origin"});
-      if(!Array.isArray(data))throw Error("Respuesta de búsqueda inválida");
+      const results=await Promise.allSettled([photonSearch(q),nominatimSearch(locality&&number?{street:number+" "+street,city:locality}:{q})]);
+      if(results.every(x=>x.status==="rejected"))throw Error("Buscadores temporalmente indisponibles");
+      partial=results.some(x=>x.status==="rejected");
+      data=results.flatMap(x=>x.status==="fulfilled"?x.value:[]);
+      if(number&&!data.some(r=>norm(r.number)===norm(number))){
+        try{data.push(...await photonSearch([street,locality].filter(Boolean).join(", ")))}catch{partial=true}
+      }
       if(addressCache.size>=50)addressCache.delete(addressCache.keys().next().value);
-      addressCache.set(cacheKey,data);
+      if(!partial)addressCache.set(cacheKey,data);
     }
+    const ranked=rankAddress(data.map(r=>({...r})),street,locality,number);
     out.replaceChildren();
-    if(!data.length){out.textContent="No se encontraron lugares. Prueba con calle y comuna, o selecciona el punto en el mapa.";return}
-    for(const f of data){
-      const lat=Number(f.lat),lon=Number(f.lon);
-      if(!Number.isFinite(lat)||!Number.isFinite(lon))continue;
-      const b=document.createElement("button");b.type="button";b.className="routecard";b.textContent=f.display_name;
-      b.onclick=()=>{if(busy)return;setPoint(k,[lat,lon],f.display_name);input.value=f.display_name;out.replaceChildren();if(!points.origin||!points.dest)map.setView([lat,lon],15)};
-      out.append(b);
+    if(!ranked.length){out.textContent="No se encontraron coincidencias. Revisa la comuna, intenta sin número o marca la ubicación en el mapa.";return}
+    const note=document.createElement("p");note.className="muted";note.textContent=number&&!ranked.some(r=>r.exactNumber&&!r.approx)?"No se encontró una coincidencia completa con la numeración. Resultados aproximados; verifica el punto en el mapa.":"Selecciona el resultado correcto y verifica su ubicación en el mapa.";out.append(note);
+    for(const r of ranked){
+      const b=document.createElement("button");b.type="button";b.className="routecard";const label=document.createElement("div"),sub=document.createElement("span");label.textContent=r.label;sub.textContent=(r.approx?"Ubicación aproximada · número o calle no confirmados":r.exactNumber?"Numeración coincidente · verificar ubicación":r.number?"Dirección con número":"Lugar o tramo de calle")+" · "+r.source;label.append(sub);b.append(label);
+      b.onclick=()=>{if(busy)return;setPoint(k,[r.lat,r.lon],r.label+(r.approx?" (aproximada)":""));input.value=r.label;out.replaceChildren();map.setView([r.lat,r.lon],16);if(r.approx)status("Punto aproximado. Revisa y corrige en el mapa antes de calcular.")};out.append(b);
     }
-    status("Selecciona una dirección de la lista.");
-  }catch(e){out.textContent="No se pudo buscar. Intenta nuevamente o selecciona el punto en el mapa.";status("Búsqueda no disponible: "+e.message,true)}
+    status(partial?"Resultados de los servicios disponibles.":"Selecciona una dirección de la lista.");
+  }catch(e){out.textContent="No se pudo buscar. Intenta nuevamente o marca el punto en el mapa.";status("Búsqueda no disponible: "+e.message,true)}
   finally{addressBusy=false;$("searchOrigin").disabled=$("searchDest").disabled=busy}
 }
 $("originForm").onsubmit=e=>{e.preventDefault();search("origin")};
