@@ -21,7 +21,7 @@ function calFit(records,mode,signature,current){
  const eligible=records.filter(r=>r.mode===mode&&r.signature===signature&&r.elevation&&r.comparable&&r.sameRoute&&r.km>=3&&r.curve?.length===CAL_GRID.length&&r.curve.every(Number.isFinite)&&Number.isFinite(r.actual)&&(r.method!=="soc"||Math.abs(r.initial-r.final)>=5));
  const informative=eligible.filter(r=>Math.abs(r.curve[0]-r.curve.at(-1))>=.25);
  const base={count:eligible.length,informative:informative.length,recommendation:null};
- if(eligible.length<6||informative.length<3)return base;
+ if(eligible.length<6||informative.length<3||!CAL_GRID.some(v=>Math.abs(v-current)<.00001))return base;
  const loss=(rows,i)=>rows.reduce((a,r)=>a+Math.abs(r.curve[i]-r.actual)*(r.method==="soc"?.5:1),0)/rows.reduce((a,r)=>a+(r.method==="soc"?.5:1),0);
  const nearest=CAL_GRID.reduce((a,v,i)=>Math.abs(v-current)<Math.abs(CAL_GRID[a]-current)?i:a,0);
  const best=CAL_GRID.reduce((a,v,i)=>loss(eligible,i)<loss(eligible,a)?i:a,nearest);
@@ -40,7 +40,7 @@ function calApplyMode(){const p=config(),key=calSignature(p)+"|"+calMode(),v=cal
 function calCapture(silent=false){
  const r=routes[chosen];if(!r||busy||watch!==null){if(!silent)calStatus("Calcula una ruta antes de guardarla.",true);return false}
  if(r.result.unserved>1e-6){if(!silent)calStatus("La batería estimada no alcanza para este viaje.",true);return false}
- const snapshot=calSnapshot(r,calMode());
+ const snapshot=calSnapshot(r,r.p.regenMode==="high"?"high":"standard");
  const existing=calData.pending.find(x=>x.signature===snapshot.signature&&x.mode===snapshot.mode&&x.origin===snapshot.origin&&x.destination===snapshot.destination&&Math.abs(x.km-snapshot.km)<.05&&Math.abs(x.initial-snapshot.initial)<.01&&Date.now()-Date.parse(x.date)<600000);
  if(existing){if(!silent){calRender(existing.id);calStatus("Este viaje ya está guardado para ingresar el dato real.");$("calibration").scrollIntoView({behavior:"smooth",block:"start"})}return true}
  if(calData.pending.length>=30){if(!silent)calStatus("Completa o elimina un viaje pendiente antes de guardar otro.",true);return false}
@@ -66,7 +66,7 @@ function calRefreshFit(){
  $("calCount").textContent=fit.count+" / 6";$("calDownCount").textContent=fit.informative+" / 3";
  $("calRecommendation").textContent=fit.recommendation===null?(fit.count<6||fit.informative<3?"Aún faltan viajes comparables con suficiente sensibilidad a la regeneración.":"No hay evidencia suficiente para cambiar el valor actual."):"Eficiencia regenerativa efectiva sugerida: "+Math.round(fit.recommendation*100)+"% · error de validación "+fmt(fit.cvBefore,2)+" → "+fmt(fit.cvAfter,2)+" kWh";
  $("calApply").disabled=fit.recommendation===null;$("calApply").dataset.value=fit.recommendation??"";
- $("calReset").disabled=!Object.keys(calData.applied).length
+ $("calReset").disabled=!Object.keys(calData.applied).length&&Number($("regen").value)===65
 }
 function calMethodUI(){const method=$("calMethod").value;$("calValueLabel").textContent=method==="soc"?"Batería final real (%)":method==="average"?"Consumo medio del auto (kWh/100 km)":"Energía neta real (kWh)";$("calFinalWrap").hidden=method==="soc";$("calValue").value=""}
 $("calPending").onchange=calShowSelected;$("calMethod").onchange=calMethodUI;
@@ -78,7 +78,9 @@ $("calForm").onsubmit=e=>{e.preventDefault();const s=calSelected();if(!s)return;
  }catch(e){calStatus(e.message,true)}};
 $("calPendingDelete").onclick=()=>{const s=calSelected();if(s&&confirm("¿Eliminar este viaje pendiente?")){calData.pending=calData.pending.filter(x=>x.id!==s.id);calSave();calRender()}};
 $("calCapture").onclick=()=>calCapture();
+for(const id of ["openWaze","openGoogleMaps","openAppleMaps"])$(id).addEventListener("click",()=>calCapture(true));
 $("calApply").onclick=()=>{if(busy||watch!==null)return;const p=config(),fit=calFit(calData.records,calMode(),calSignature(p),p.regen);if(fit.recommendation===null)return;calData.applied[calSignature(p)+"|"+calMode()]=fit.recommendation;$("regen").value=Math.round(fit.recommendation*100);saveConfig();calSave();calApplyMode();if(routes.length)recompute();calRefreshFit();calStatus("Ajuste aplicado al modo seleccionado. No es una eficiencia oficial del fabricante.")};
 $("calReset").onclick=()=>{if(busy||watch!==null||!confirm("¿Volver al valor referencial de 65% y eliminar ajustes aplicados? Se conservan los viajes."))return;calData.applied={};$("regen").value=65;saveConfig();calSave();calApplyMode();if(routes.length)recompute();calRefreshFit();calStatus("Restaurado el valor referencial de 65%.")};
 $("regenMode").onchange=()=>{if(busy||watch!==null)return;const p=config(),v=calData.applied[calSignature(p)+"|"+calMode()];$("regen").value=Number.isFinite(v)?Math.round(v*100):65;saveConfig();calApplyMode();if(routes.length)recompute();calRefreshFit()};
-calApplyMode();calMethodUI();calRender();
+$("calModeLabel").textContent="Modo "+CAL_MODES[calMode()]+" · "+$("regen").value+"% estimado";calMethodUI();calRender();
+$("saveSettings").addEventListener("click",()=>calRefreshFit());
