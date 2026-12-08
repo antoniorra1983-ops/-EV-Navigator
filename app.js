@@ -222,6 +222,22 @@ function minutes(sec){return Math.round(sec/60)+" min"}
 function metric(name,value){const el=document.createElement("div");el.className="metric";const l=document.createElement("small"),v=document.createElement("strong");l.textContent=name;v.textContent=value;el.append(l,v);return el}
 function metrics(id,data){$(id).replaceChildren(...data.map(([k,v])=>metric(k,v)))}
 function plot(id,trace,key,unit){const w=700,h=155,pad=36,ys=trace.map(x=>x[key]),lo=key==="soc"?0:Math.min(...ys),hi=key==="soc"?100:Math.max(lo+1,...ys),max=trace.at(-1).km||1;const xy=x=>[pad+x.km/max*(w-pad-10),h-25-(x[key]-lo)/(hi-lo)*(h-40)];const line=trace.map(x=>xy(x).map(v=>v.toFixed(1)).join(",")).join(" ");$(id).innerHTML='<svg class="chart" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="'+unit+' por distancia"><path d="M36 12 V130 H690" stroke="#b5c9c9" fill="none"/><polyline points="'+line+'" stroke="#087f65" stroke-width="2.5" fill="none"/><text x="3" y="18">'+fmt(hi,0)+'</text><text x="3" y="130">'+fmt(lo,0)+'</text><text x="36" y="146">0 km</text><text x="610" y="146">'+fmt(max)+' km</text><text x="43" y="18">'+unit+'</text></svg>'}
+
+function externalNavigationUrls(destination){
+  if(!Array.isArray(destination)||destination.length!==2||!destination.every(Number.isFinite)||Math.abs(destination[0])>90||Math.abs(destination[1])>180)return null;
+  const ll=encodeURIComponent(destination.map(v=>v.toFixed(6)).join(","));
+  return {waze:"https://waze.com/ul?ll="+ll+"&navigate=yes",google:"https://www.google.com/maps/dir/?api=1&destination="+ll+"&travelmode=driving&dir_action=navigate",apple:"https://maps.apple.com/?daddr="+ll+"&dirflg=d"}
+}
+function updateExternalNavigation(){
+  const links=externalNavigationUrls(points.dest),r=routes[chosen];
+  $("externalNav").hidden=!links||!r;
+  if(!links||!r)return;
+  for(const [id,key] of [["openWaze","waze"],["openGoogleMaps","google"],["openAppleMaps","apple"]])$(id).href=links[key];
+  $("externalDestination").textContent=$("destLabel").textContent;
+  $("externalEnergy").textContent=r.result.unserved>1e-6?"Batería insuficiente para la ruta calculada. Revisa la carga antes de salir.":fmt(r.result.draw,2)+" kWh · batería al llegar "+fmt(r.result.soc,1)+"% (ruta EV Navigator)";
+  $("externalEnergy").classList.toggle("error",r.result.unserved>1e-6)
+}
+
 function render(){
   $("routes").hidden=false;const out=$("routeList");out.replaceChildren();lines.forEach(l=>map.removeLayer(l));lines=[];
   const best=bestIndex(),fastest=routes.reduce((a,r,i)=>r.result.elapsed<routes[a].result.elapsed?i:a,0);
@@ -231,7 +247,7 @@ function render(){
   metrics("metrics",[["Consumo neto",fmt(x.draw,2)+" kWh"],["Consumo medio",fmt(x.draw/km*100,1)+" kWh/100 km"],["Batería al llegar",fmt(x.soc,1)+" %"],["Tiempo simulado",minutes(x.elapsed)],["Distancia",fmt(km)+" km"],["Regeneración",fmt(x.regen,2)+" kWh"],["Desnivel positivo",r.elevation?fmt(x.up,0)+" m":"N/D"],["Costo equivalente",x.draw>=0?"$"+fmt(x.draw*r.p.price,0):"No aplica"],["Auxiliares",fmt(x.aux,2)+" kWh"]]);
   const warnings=[];if(r.route.provider!=="TomTom")warnings.push("Modo gratuito: no hay límites por tramo ni tráfico en vivo confirmados.");if(!r.elevation)warnings.push("Sin datos de altitud: cálculo en terreno plano.");if(routes.some(z=>!z.elevation)&&routes.length>1)warnings.push("La comparación energética puede no ser válida si falta altitud.");if(x.unserved>1e-6)warnings.push("La carga inicial no alcanza: faltan al menos "+fmt(x.unserved,2)+" kWh. El consumo mostrado está limitado por la batería.");const warning=$("warning");warning.textContent=warnings.join(" ");warning.className=warnings.length?"notice":"";
   if(r.elevation)plot("elevationChart",x.trace,"alt","m");else $("elevationChart").textContent="Elevación no disponible.";plot("batteryChart",x.trace,"soc","%");
-  renderTraffic(r);const steps=$("steps");steps.replaceChildren();for(const leg of r.route.legs)for(const step of leg.steps){const li=document.createElement("li");li.textContent=instruction(step)+" · "+fmt(step.distance/1000,2)+" km";steps.append(li)}
+  updateExternalNavigation();renderTraffic(r);const steps=$("steps");steps.replaceChildren();for(const leg of r.route.legs)for(const step of leg.steps){const li=document.createElement("li");li.textContent=instruction(step)+" · "+fmt(step.distance/1000,2)+" km";steps.append(li)}
 }
 function renderTraffic(r){
   const info=$("trafficInfo");info.replaceChildren();const route=r.route,enabled=route.provider==="TomTom";
