@@ -1,5 +1,5 @@
-const CACHE="ev-navigator-v8";
-const SHELL=["./","./index.html","./style.css?v=8","./energy.js?v=8","./tomtom.js?v=8","./app.js?v=8","./drive.js?v=8","./manifest.webmanifest","./icon.svg"];
+const CACHE="ev-navigator-v9";
+const SHELL=["./","./index.html","./style.css?v=9","./energy.js?v=9","./tomtom.js?v=9","./app.js?v=9","./drive.js?v=9","./manifest.webmanifest","./icon.svg"];
 self.addEventListener("install",e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith("ev-navigator-")&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);if(e.request.method!=="GET"||u.origin!==self.location.origin||!u.pathname.startsWith(new URL(self.registration.scope).pathname))return;e.respondWith(fetch(e.request,{cache:"no-cache"}).then(r=>{if(r.ok){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy))}return r}).catch(()=>caches.match(e.request).then(r=>r||(e.request.mode==="navigate"?caches.match("./index.html"):Response.error()))))});
