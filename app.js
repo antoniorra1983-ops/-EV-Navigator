@@ -99,10 +99,96 @@ for(const k of ["origin","dest"]){
     suggestionTimers[k]=setTimeout(async()=>{try{if(token!==suggestionTokens[k]||busy||addressBusy)return;const rows=await tomtomSearch([q,city].filter(Boolean).join(", "),true);if(token!==suggestionTokens[k]||busy||addressBusy||$(k+"Address").value.trim()!==q)return;out.replaceChildren();for(const r of rows.slice(0,6)){const b=document.createElement("button");b.type="button";b.className="routecard";b.textContent=r.label+(r.interpolated?" · aproximada":"");b.onclick=()=>{if(busy)return;suggestionTokens[k]++;setPoint(k,[r.lat,r.lon],r.label+(r.interpolated?" (aproximada)":""));$(k+"Address").value=r.label;out.replaceChildren();map.setView([r.lat,r.lon],16)};out.append(b)}}catch{if(token===suggestionTokens[k])out.textContent="Sugerencias no disponibles; pulsa Buscar."}},750)
   })
 }
-try{$("tomtomKey").value=sessionStorage.getItem("ev-tomtom-key")||""}catch{}
-function updateProvider(){const enabled=!!tomtomKey();$("providerStatus").textContent=enabled?"TomTom Freemium · tráfico y límites sujetos a disponibilidad":"Modo gratuito · sin tráfico en vivo ni límites confirmados";$("avoidTolls").disabled=$("avoidHighways").disabled=$("autoSuggest").disabled=!enabled;if(!enabled){$("avoidTolls").checked=$("avoidHighways").checked=$("autoSuggest").checked=false}}
-$("saveTomtom").onclick=()=>{if(busy||addressBusy)return;try{sessionStorage.setItem("ev-tomtom-key",tomtomKey())}catch{}addressCache.clear();clearRoutes();updateProvider();status(tomtomKey()?"Clave guardada en esta sesión. Usa únicamente una cuenta Freemium; busca una dirección para comprobarla.":"Modo gratuito activado.")};
+const TOMTOM_STORAGE="ev-tomtom-key";
+let verificationRun=0;
+function loadTomtomKey(){
+  let local="",session="";
+  try{local=localStorage.getItem(TOMTOM_STORAGE)||""}catch{}
+  try{session=sessionStorage.getItem(TOMTOM_STORAGE)||""}catch{}
+  const key=(local||session).trim();
+  if(key&&session){
+    try{localStorage.setItem(TOMTOM_STORAGE,key);sessionStorage.removeItem(TOMTOM_STORAGE)}catch{}
+  }
+  return key
+}
+function persistTomtomKey(key){
+  try{localStorage.setItem(TOMTOM_STORAGE,key)}catch{
+    try{sessionStorage.setItem(TOMTOM_STORAGE,key)}catch{}
+    return false
+  }
+  try{sessionStorage.removeItem(TOMTOM_STORAGE)}catch{}
+  return true
+}
+function removeTomtomKey(){
+  let ok=true;
+  for(const name of ["localStorage","sessionStorage"]){try{window[name].removeItem(TOMTOM_STORAGE)}catch{ok=false}}
+  return ok
+}
+function providerMessage(state,message){
+  const el=$("providerStatus");
+  el.dataset.state=state;el.textContent=message
+}
+function updateProvider(){
+  const enabled=!!tomtomKey();
+  $("avoidTolls").disabled=$("avoidHighways").disabled=$("autoSuggest").disabled=!enabled;
+  $("verifyTomtom").disabled=$("deleteTomtom").disabled=!enabled;
+  if(!enabled){$("avoidTolls").checked=$("avoidHighways").checked=$("autoSuggest").checked=false}
+  providerMessage(enabled?"pending":"neutral",enabled?"TomTom · clave guardada, conexión pendiente de verificar":"Modo gratuito · sin tráfico en vivo ni límites confirmados")
+}
+function resetProviderResults(){
+  addressCache.clear();for(const k of ["origin","dest"]){clearTimeout(suggestionTimers[k]);suggestionTokens[k]++;$(k+"Results").replaceChildren()}
+  clearRoutes()
+}
+function verificationError(e){
+  const msg=String(e?.message||"");
+  if(/HTTP (401|403)\b/.test(msg))return "Clave inválida o sin permiso para el servicio.";
+  if(/HTTP 429\b/.test(msg))return "Cuota o límite de consultas alcanzado. Revisa tu cuenta Freemium.";
+  if(/HTTP 400\b/.test(msg))return "El proveedor rechazó la solicitud de prueba (HTTP 400).";
+  return "No se pudo comprobar la conexión. Revisa internet e inténtalo nuevamente."
+}
+async function verifyTomtom(full=false){
+  const key=tomtomKey(),run=++verificationRun;
+  if(!key){updateProvider();return}
+  const current=()=>run===verificationRun&&key===tomtomKey();
+  $("verifyTomtom").disabled=true;providerMessage("pending","Verificando conexión con TomTom…");
+  let searchOK=false;
+  try{
+    const data=await ttRequest("https://api.tomtom.com/search/2/search/Valpara%C3%ADso.json",{countrySet:"CL",language:"es-ES",limit:"1"});
+    if(!current())return;
+    if(!Array.isArray(data.results))throw Error("Respuesta de búsqueda inválida");
+    searchOK=true;
+    if(full){
+      providerMessage("pending","Búsqueda conectada · verificando servicio de rutas…");
+      const data=await ttRequest("https://api.tomtom.com/routing/1/calculateRoute/-33.039,-71.628:-33.045,-71.617/json",{traffic:"true",travelMode:"car",routeType:"fastest",sectionType:"traffic"});
+      if(!current())return;
+      if(!Array.isArray(data.routes)||!data.routes.length)throw Error("Respuesta de rutas inválida");
+      providerMessage("ok","TomTom conectado · búsqueda y rutas verificadas");
+    }else providerMessage("ok","TomTom conectado · búsqueda verificada");
+  }catch(e){
+    if(current())providerMessage(searchOK?"warning":"error",(searchOK?"Búsqueda conectada, rutas no verificadas. ":"")+verificationError(e))
+  }finally{if(current())$("verifyTomtom").disabled=false}
+}
+activeTomtomKey=loadTomtomKey();
+$("tomtomKey").value=activeTomtomKey;
 updateProvider();
+$("saveTomtom").onclick=()=>{
+  if(busy||addressBusy)return;
+  const key=$("tomtomKey").value.trim();
+  if(!key){status("Ingresa una clave o utiliza Eliminar clave para volver al modo gratuito.",true);return}
+  verificationRun++;activeTomtomKey=key;const saved=persistTomtomKey(key);resetProviderResults();updateProvider();
+  $("keyStorageStatus").textContent=saved?"Guardada en este dispositivo. No tendrás que pegarla nuevamente.":"El navegador no permitió guardarla de forma permanente. Solo se mantiene en esta sesión o mientras la app esté abierta.";
+  status(saved?"Clave guardada. Comprobando conexión…":"No fue posible guardar permanentemente la clave.",!saved);
+  verifyTomtom(true)
+};
+$("verifyTomtom").onclick=()=>{if(!busy&&!addressBusy)verifyTomtom(true)};
+$("deleteTomtom").onclick=()=>{
+  if(busy||addressBusy)return;
+  verificationRun++;activeTomtomKey="";$("tomtomKey").value="";
+  const ok=removeTomtomKey();resetProviderResults();updateProvider();
+  $("keyStorageStatus").textContent=ok?"Clave eliminada de este dispositivo.":"Clave desactivada, pero no se pudo confirmar su eliminación del almacenamiento. Borra los datos de este sitio.";
+  status(ok?"Modo gratuito activado.":"No se pudo confirmar el borrado local.",!ok)
+};
+
 
 
 function hav(a,b){const r=Math.PI/180,dl=(b[0]-a[0])*r,dp=(b[1]-a[1])*r,h=Math.sin(dp/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dl/2)**2;return 6371000*2*Math.asin(Math.min(1,Math.sqrt(h)))}
@@ -170,4 +256,4 @@ history=storageGet("ev-history",[]);if(!Array.isArray(history))history=[];
 function showHistory(){const el=$("history");el.replaceChildren();if(!history.length){el.textContent="Todavía no hay viajes guardados.";return}history.forEach((h,i)=>{const row=document.createElement("div");row.className="entry";const title=document.createElement("b"),sub=document.createElement("small"),del=document.createElement("button");title.textContent=h.date+" · "+fmt(h.km)+" km · "+fmt(h.kwh,2)+" kWh";sub.textContent="Batería inicial "+fmt(h.soc,0)+" % · llegada proyectada "+fmt(h.arrival,1)+" %";del.textContent="Eliminar";del.className="ghost";del.onclick=()=>{history.splice(i,1);storagePut("ev-history",history);showHistory()};row.append(title,sub,del);el.append(row)})}
 $("saveTrip").onclick=()=>{const r=routes[chosen];if(!r)return;history.unshift({date:new Date().toLocaleString("es-CL"),km:r.route.distance/1000,kwh:r.result.draw,soc:r.p.soc,arrival:r.result.soc});history=history.slice(0,100);const ok=storagePut("ev-history",history);showHistory();status(ok?"Estimación guardada en este dispositivo.":"No se pudo persistir el historial.")};
 $("deleteHistory").onclick=()=>{if(confirm("¿Eliminar todo el historial local?")){history=[];storagePut("ev-history",history);showHistory()}};
-showHistory();if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+showHistory();if(tomtomKey())verifyTomtom();if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
