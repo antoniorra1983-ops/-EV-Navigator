@@ -133,7 +133,7 @@ function updateProvider(){
   $("avoidTolls").disabled=$("avoidHighways").disabled=$("autoSuggest").disabled=!enabled;
   $("verifyTomtom").disabled=$("deleteTomtom").disabled=!enabled;
   if(!enabled){$("avoidTolls").checked=$("avoidHighways").checked=$("autoSuggest").checked=false}
-  providerMessage(enabled?"pending":"neutral",enabled?"TomTom · clave guardada, conexión pendiente de verificar":"Modo gratuito · sin tráfico en vivo ni límites confirmados")
+  providerMessage(enabled?"pending":"neutral",enabled?"TomTom · clave configurada, conexión pendiente de verificar":"Modo gratuito · sin tráfico en vivo ni límites confirmados")
 }
 function resetProviderResults(){
   addressCache.clear();for(const k of ["origin","dest"]){clearTimeout(suggestionTimers[k]);suggestionTokens[k]++;$(k+"Results").replaceChildren()}
@@ -170,6 +170,7 @@ async function verifyTomtom(full=false){
 }
 activeTomtomKey=loadTomtomKey();
 $("tomtomKey").value=activeTomtomKey;
+if(activeTomtomKey){let persisted=false;try{persisted=localStorage.getItem(TOMTOM_STORAGE)===activeTomtomKey}catch{}$("keyStorageStatus").textContent=persisted?"Clave recuperada de este dispositivo.":"Clave recuperada de la sesión; no se pudo confirmar el guardado permanente."}
 updateProvider();
 $("saveTomtom").onclick=()=>{
   if(busy||addressBusy)return;
@@ -177,7 +178,7 @@ $("saveTomtom").onclick=()=>{
   if(!key){status("Ingresa una clave o utiliza Eliminar clave para volver al modo gratuito.",true);return}
   verificationRun++;activeTomtomKey=key;const saved=persistTomtomKey(key);resetProviderResults();updateProvider();
   $("keyStorageStatus").textContent=saved?"Guardada en este dispositivo. No tendrás que pegarla nuevamente.":"El navegador no permitió guardarla de forma permanente. Solo se mantiene en esta sesión o mientras la app esté abierta.";
-  status(saved?"Clave guardada. Comprobando conexión…":"No fue posible guardar permanentemente la clave.",!saved);
+  status(saved?"Clave guardada en este dispositivo.":"No fue posible guardar permanentemente la clave.",!saved);
   verifyTomtom(true)
 };
 $("verifyTomtom").onclick=()=>{if(!busy&&!addressBusy)verifyTomtom(true)};
