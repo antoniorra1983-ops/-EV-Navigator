@@ -19,7 +19,7 @@ function calActual(s,method,value,km,final){
  return {actual,km,method,final:method==="soc"?value:final,comparable}
 }
 function calFit(records,mode,signature,current){
- const eligible=records.filter(r=>r.mode===mode&&r.signature===signature&&r.elevation&&r.comparable&&r.sameRoute&&r.km>=3&&r.curve?.length===CAL_GRID.length&&r.curve.every(Number.isFinite)&&Number.isFinite(r.actual)&&(r.method!=="soc"||Math.abs(r.initial-r.final)>=5));
+ const eligible=records.filter(r=>r.mode===mode&&r.signature===signature&&r.elevation&&r.comparable&&r.sameRoute&&r.km>=3&&r.curve?.length===CAL_GRID.length&&r.curve.every(Number.isFinite)&&Number.isFinite(r.actual)&&(r.method!=="soc"||Math.abs((r.realInitial??r.initial)-r.final)>=5));
  const informative=eligible.filter(r=>Math.abs(r.curve[0]-r.curve.at(-1))>=.25);
  const base={count:eligible.length,informative:informative.length,recommendation:null};
  if(eligible.length<6||informative.length<3||!CAL_GRID.some(v=>Math.abs(v-current)<.00001))return base;
@@ -64,13 +64,13 @@ function calPaintComparison(s,result){
  $("compareAvgTheory").textContent=v(c.theoryAvg,1);$("compareAvgReal").textContent=v(c.realAvg,1);
  $("compareSocTheory").textContent=v(c.theorySoc,1)+"%";$("compareSocReal").textContent=c.realSoc===null?"—":v(c.realSoc,1)+"%";
  $("compareKmTheory").textContent=v(c.plannedKm,1);$("compareKmReal").textContent=v(c.km,1);
- $("compareNote").textContent=s.rerouted?"Ruta original frente al viaje real con desvío: solo referencia.":result&&!result.comparable?"La distancia difiere de la planificada: comparación orientativa.":c.delta===null?"Ingresa los datos del tablero para ver la diferencia.":"Diferencia = real − teórico. El resultado depende de la ruta, tráfico y mediciones.";
+ $("compareNote").textContent=s.rerouted?"Ruta original frente al viaje real con desvío: solo referencia.":result&&(!result.comparable||result.sameRoute===false)?"Ruta, distancia o batería inicial distintas: comparación orientativa.":c.delta===null?"Ingresa los datos del tablero para ver la diferencia.":"Diferencia = real − teórico. El resultado depende de la ruta, tráfico y mediciones.";
 }
 function calReadForm(s){
  if(!$("calValue").value.trim()||!$("calKm").value.trim())throw Error("Completa el consumo y la distancia reales.");
  const initial=Number($("calInitial").value);if(!$("calInitial").value.trim()||!Number.isFinite(initial)||initial<0||initial>100)throw Error("Batería inicial entre 0 y 100%.");
  const result=calActual({...s,initial},$("calMethod").value,Number($("calValue").value),Number($("calKm").value),$("calFinal").value===""?null:Number($("calFinal").value));
- return {...result,realInitial:initial,comparable:result.comparable&&Math.abs(initial-s.initial)<=1&&!s.rerouted}
+ return {...result,realInitial:initial,sameRoute:$("calSame").checked&&!s.rerouted,comparable:result.comparable&&Math.abs(initial-s.initial)<=1&&!s.rerouted}
 }
 function calLiveComparison(){const s=calSelected();if(!s)return;try{calPaintComparison(s,calReadForm(s))}catch{calPaintComparison(s,null)}}
 function calSelected(){return calData.pending.find(x=>x.id===$("calPending").value)}
@@ -98,10 +98,10 @@ $("calPending").onchange=calShowSelected;$("calMethod").onchange=calMethodUI;
 $("calForm").onsubmit=e=>{e.preventDefault();const s=calSelected();if(!s)return;try{
  const result=calReadForm(s);
  if(calData.records.length>=100)throw Error("Elimina un registro antiguo para continuar.");
- const record={...s,...result,km:result.km,plannedKm:s.km,sameRoute:$("calSame").checked&&!s.rerouted};calData.records.unshift(record);calData.pending=calData.pending.filter(x=>x.id!==s.id);const ok=calSave();calRender();calPaintComparison(record,record);calStatus(ok?"Medición guardada. "+(result.comparable?"":"Registro solo referencial por diferencia de ruta, distancia o batería inicial."):"No fue posible guardar permanentemente.",!ok)
+ const record={...s,...result,km:result.km,plannedKm:s.km,sameRoute:$("calSame").checked&&!s.rerouted};calData.records.unshift(record);calData.pending=calData.pending.filter(x=>x.id!==s.id);const ok=calSave();calRender();calPaintComparison(record,record);calStatus(ok?"Medición guardada. "+(result.comparable&&record.sameRoute?"":"Registro solo referencial: ruta, distancia o batería inicial no confirmadas."):"No fue posible guardar permanentemente.",!ok)
  }catch(e){calStatus(e.message,true)}};
 $("calPendingDelete").onclick=()=>{const s=calSelected();if(s&&confirm("¿Eliminar este viaje pendiente?")){calData.pending=calData.pending.filter(x=>x.id!==s.id);calSave();calRender()}};
-$("calCapture").onclick=()=>calCapture();$("tripQuick").onclick=()=>calOpenTrip(null,"Selecciona un viaje pendiente o revisa tus comparaciones.");for(const id of ["calInitial","calKm","calValue","calFinal"])$(id).addEventListener("input",calLiveComparison);
+$("calCapture").onclick=()=>calCapture();$("tripQuick").onclick=()=>calOpenTrip(null,"Selecciona un viaje pendiente o revisa tus comparaciones.");for(const id of ["calInitial","calKm","calValue","calFinal"])$(id).addEventListener("input",calLiveComparison);$("calSame").addEventListener("change",calLiveComparison);
 for(const id of ["openWaze","openGoogleMaps","openAppleMaps"])$(id).addEventListener("click",()=>calCapture(true));
 $("calApply").onclick=()=>{if(busy||watch!==null)return;const p=config(),fit=calFit(calData.records,calMode(),calSignature(p),p.regen);if(fit.recommendation===null)return;calData.applied[calSignature(p)+"|"+calMode()]=fit.recommendation;$("regen").value=Math.round(fit.recommendation*100);saveConfig();calSave();calApplyMode();if(routes.length)recompute();calRefreshFit();calStatus("Ajuste aplicado al modo seleccionado. No es una eficiencia oficial del fabricante.")};
 $("calReset").onclick=()=>{if(busy||watch!==null||!confirm("¿Restaurar 65% y eliminar ajustes aplicados a esta configuración? Se conservan los viajes."))return;const prefix=calSignature(config())+"|";for(const key of Object.keys(calData.applied))if(key.startsWith(prefix))delete calData.applied[key];$("regen").value=65;saveConfig();calSave();calApplyMode();if(routes.length)recompute();calRefreshFit();calStatus("Restaurado el valor referencial de 65%.")};
