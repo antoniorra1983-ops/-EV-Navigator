@@ -1,5 +1,6 @@
 "use strict";
-function tomtomKey(){return document.getElementById("tomtomKey").value.trim()}
+let activeTomtomKey="";
+function tomtomKey(){return activeTomtomKey}
 async function ttRequest(url,params){const q=new URLSearchParams(params);q.set("key",tomtomKey());try{return await json(url+"?"+q)}catch(e){throw Error("TomTom: "+e.message+". Revisa la clave o cuota gratuita.")}}
 async function tomtomSearch(q,suggest=false){
  const data=await ttRequest("https://api.tomtom.com/search/2/search/"+encodeURIComponent(q)+".json",{countrySet:"CL",language:"es-ES",limit:"8",typeahead:String(suggest)});
