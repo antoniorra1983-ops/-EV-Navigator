@@ -38,7 +38,7 @@ function startDrive(){
  const r=routes[chosen];if(r.elevationPending){status("Espera la actualización de energía antes de iniciar otro viaje.",true);return}if(r.result.unserved>1e-6){status("La carga indicada no alcanza para esta ruta. Revisa el SOC antes de navegar.",true);return}
  const tripId=calCapture(true);lastNavPosition=null;driveGeneration++;
  drive={r,tripId,rerouted:false,maneuvers:routeManeuvers(r),follow:true,lastS:null,lastFix:null,lastSoc:r.p.soc,offCount:0,offSince:0,lastRequest:0,requests:[],rerouting:false,lastSpoken:"",arrived:false,manual:false,energyWarning:false};
- $("navigation").hidden=false;document.body.classList.add("driving");$("navStart").disabled=true;$("autoReroute").disabled=!tomtomKey();$("autoReroute").checked=!!tomtomKey();
+ $("navigation").querySelector(".drive-details").open=false;$("navigation").hidden=false;document.body.classList.add("driving");$("navStart").disabled=true;$("autoReroute").disabled=!tomtomKey();$("autoReroute").checked=!!tomtomKey();
  setText("navInstruction","Esperando una ubicación precisa");setText("navDistance","GPS");setText("navArrow","↑");setText("navStatus","Buscando señal GPS");setText("navSpeed","—");setText("navLimit","—");setText("navPower","—");$("speedWarning").hidden=true;
  drawDriveRoute(r);showDrivePlan(r);map.invalidateSize();requestAnimationFrame(()=>{map.invalidateSize();if(drive&&lines[chosen]?.getBounds)map.fitBounds(lines[chosen].getBounds(),{padding:[35,35]})});
  requestScreen();speakDrive("Navegación iniciada");

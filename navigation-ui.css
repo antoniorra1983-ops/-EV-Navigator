@@ -10,3 +10,71 @@ body.driving header,body.driving #searchDock,body.driving .app-sheet,body.drivin
 @media(min-width:761px){:root{--nav-sheet:min(46dvh,430px)}.search-dock{left:22px;right:auto;width:380px}.app-sheet{left:22px;right:auto;width:400px;bottom:16px;border-radius:22px;max-height:calc(100dvh - var(--nav-top) - 185px);padding-bottom:18px}.plan{max-height:var(--nav-sheet)}#routes{top:calc(var(--nav-top) + 15px);bottom:auto;max-height:calc(100dvh - var(--nav-top) - 34px)}#settings,#calibration{left:22px;right:auto;width:min(520px,90vw);bottom:16px;border-radius:22px}.map-gps,body[data-screen="routes"] .map-gps{bottom:22px;right:20px}.leaflet-control-attribution,body[data-screen="routes"] .leaflet-control-attribution{bottom:0}.leaflet-top.leaflet-left{left:420px;top:calc(var(--nav-top) + 14px)}.drive-bottom{left:auto;right:14px;bottom:12px;width:440px;border-radius:23px}.drive-speed{left:15px;bottom:20px}.drive-side{right:16px;bottom:260px}body.driving .leaflet-control-attribution{bottom:0}}
 @media(max-height:540px) and (orientation:landscape){:root{--nav-top:52px;--nav-sheet:calc(100dvh - var(--nav-top) - 16px)}.search-dock{top:calc(var(--nav-top) + 5px);left:8px;right:auto;width:40vw;max-height:calc(100dvh - var(--nav-top) - 12px)}.app-sheet{left:auto;right:8px;width:43vw;bottom:8px;max-height:var(--nav-sheet);border-radius:16px;padding:9px 12px}.plan{max-height:var(--nav-sheet)}#routes{top:calc(var(--nav-top) + 7px);bottom:8px;max-height:var(--nav-sheet)}#settings,#calibration{top:calc(var(--nav-top) + 5px);left:8px;right:8px;width:auto;bottom:8px}.map-gps,body[data-screen="routes"] .map-gps{bottom:8px;left:42vw;right:auto;width:40px;height:40px;min-height:40px}.leaflet-control-attribution,body[data-screen="routes"] .leaflet-control-attribution{bottom:0;left:42vw;right:auto}.leaflet-top.leaflet-left{left:42vw;top:calc(var(--nav-top) + 10px)}.drive-bottom{left:auto;right:8px;bottom:7px;width:46vw;border-radius:16px;padding:7px 10px}.drive-top{left:8px;top:8px;right:auto;width:43vw;padding:8px 10px}.drive-speed{left:8px;top:120px;bottom:auto}.drive-side{right:8px;top:8px;bottom:auto}.drive-eta strong{font-size:20px}.drive-energy strong{font-size:14px}body.driving .leaflet-control-attribution{bottom:0;left:0}}
 @media(max-width:365px){.brand b{font-size:16px}.brand small{font-size:9px}.header-actions button{padding:5px 7px}.header-actions #homeQuick{display:none}.route-summary strong{font-size:15px}}
+
+body.driving #navigation {
+  --drive-left: max(8px, env(safe-area-inset-left));
+  --drive-right: max(8px, env(safe-area-inset-right));
+  --drive-top: calc(7px + env(safe-area-inset-top));
+  --drive-bottom: calc(20px + env(safe-area-inset-bottom));
+}
+#navigation .drive-top {
+  left: var(--drive-left); right: var(--drive-right); top: var(--drive-top);
+  width: auto; max-width: 540px; display: grid; grid-template-columns: minmax(0,1fr) auto;
+  gap: 3px 8px; align-items: center; padding: 8px 10px;
+  border-radius: 15px; background: rgb(19 70 144 / 95%);
+  backdrop-filter: blur(10px);
+}
+#navigation .maneuver { gap: 5px; min-width: 0; }
+#navigation .nav-arrow { width: 28px; font-size: 30px; }
+#navigation .nav-distance { font-size: clamp(17px, 5vw, 23px); }
+#navigation #navInstruction { margin-top: 1px; font-size: clamp(13px, 3.8vw, 17px); }
+#navigation .drive-status { grid-column: 1 / -1; margin: 0 0 0 33px; color: #e4edff; font-size: 10px; }
+#navigation .drive-status:empty { display: none; }
+#navigation .drive-speed {
+  position: static; display: flex; flex-direction: row; gap: 5px;
+  min-width: 0; padding: 4px 5px; border-radius: 12px; box-shadow: none;
+  color: #173451; background: #fff; text-align: center;
+}
+#navigation .speed-number { display: block; font-size: 21px; line-height: 1; }
+#navigation .drive-speed small { margin: 0; display: block; font-size: 8px; }
+#navigation .speed-limit { width: 27px; height: 27px; margin: 0; border-width: 2px; font-size: 12px; }
+#navigation .drive-side { top: 36%; right: var(--drive-right); bottom: auto; gap: 5px; }
+#navigation .drive-side button { font-size: 19px; width: 42px; height: 42px; }
+#navigation .drive-bottom {
+  left: var(--drive-left); right: var(--drive-right); bottom: var(--drive-bottom);
+  width: auto; max-width: 460px; border-radius: 16px; padding: 7px 9px 5px;
+  background: rgb(255 255 255 / 95%); backdrop-filter: blur(10px);
+}
+#navigation .drive-eta { gap: 4px; }
+#navigation .drive-eta strong { font-size: clamp(15px, 4.6vw, 21px); line-height: 1.13; }
+#navigation .drive-eta small { min-height: auto; font-size: 10px; }
+#navigation .drive-alert { padding: 4px 6px; margin-bottom: 4px; }
+#navigation .drive-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 3px; }
+#navigation .drive-details > summary {
+  display: list-item; width: max-content; padding: 10px 7px; font-weight: 700;
+  font-size: 12px; color: #174a83; cursor: pointer; pointer-events: auto;
+}
+#navigation .drive-extra {
+  position: absolute; left: -9px; right: -9px; bottom: calc(100% + 6px);
+  max-height: 31dvh; overflow: auto; overscroll-behavior: contain; pointer-events: auto;
+  padding: 8px 10px; border-radius: 15px; background: #fff;
+  box-shadow: 0 4px 21px #193a5b44;
+}
+#navigation .drive-energy { border-top: 0; margin: 0; padding: 0 0 5px; }
+#navigation .drive-energy strong { font-size: 14px; }
+#navigation .drive-traffic { margin: 3px 0; }
+#navigation .drive-controls { margin-top: 4px; }
+#navigation .stop-drive {
+  min-height: 34px; padding: 6px 10px; border-radius: 10px; font-size: 12px;
+  background: #174e93; color: #fff;
+}
+body.driving .leaflet-control-attribution { bottom: env(safe-area-inset-bottom); left: auto; }
+@media (max-height: 540px) and (orientation: landscape) {
+  #navigation .drive-top { left: var(--drive-left); right: auto; width: min(48vw, 460px); }
+  #navigation .drive-bottom { left: auto; right: var(--drive-right); width: min(47vw, 440px); }
+  #navigation .drive-side { top: var(--drive-top); flex-direction: row; }
+}
+
+#navigation:has(.drive-details[open]) .drive-side { visibility: hidden; }
+
+#navigation { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
