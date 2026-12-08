@@ -47,7 +47,7 @@ function startDrive(){
 async function rerouteDrive(pos,automatic){
  const d=drive;if(!d||d.rerouting||busy||!points.dest)return;
  if(automatic&&(!tomtomKey()||!$("autoReroute").checked))return;
- const now=Date.now();if(automatic&&!shouldReroute(d,now))return;
+ const now=Date.now();if(automatic&&!shouldReroute(d,now))return;if(d.requests.filter(t=>now-t<3600000).length>=8){setText("navStatus","Límite de recálculos por hora alcanzado. Revisa la ruta al estacionar.");return}
  d.rerouting=true;d.lastRequest=now;d.requests=d.requests.filter(t=>now-t<3600000);d.requests.push(now);setText("navStatus","Recalculando ruta…");setText("navInstruction","Sigue la señalización vial");setText("navDistance","Desvío");setText("navArrow","↑");setText("navLimit","—");
  try{
   let available;if(tomtomKey())available=await getTomtomRoutes(pos,points.dest,{single:true});else{const path=[pos,points.dest].map(x=>x[1]+","+x[0]).join(";");const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=false&steps=true&overview=full&geometries=geojson");available=data.routes||[]}
@@ -55,20 +55,21 @@ async function rerouteDrive(pos,automatic){
   const raw=available[0],samples=raw.samples||sampleRoute(raw),p={...d.r.p,soc:Math.max(0,Math.min(100,d.lastSoc))};let elevation=true;try{await sampledElevation(samples)}catch{elevation=false;samples.forEach(x=>x.z=0)}
   if(drive!==d)return;const newRoute={route:raw,samples,elevation,result:simulate(samples,p),p};
   routes=[newRoute];chosen=0;d.r=newRoute;d.maneuvers=routeManeuvers(newRoute);d.lastS=null;d.lastFix=null;d.offCount=0;d.offSince=0;d.lastSpoken="";d.arrived=false;
-  points.origin=pos;markers.origin?.setLatLng(pos);$("originLabel").textContent="Posición GPS de recálculo";$("soc").value=p.soc.toFixed(1);render();showDrivePlan(newRoute);if(d.follow)driveCenter(lastNavPosition||pos);setText("navStatus",elevation?"Nueva ruta · SOC proyectado, no medido":"Nueva ruta · elevación no disponible; SOC aproximado");
+  points.origin=pos;markers.origin?.setLatLng(pos);$("originLabel").textContent="Posición GPS de recálculo";render();showDrivePlan(newRoute);if(d.follow)driveCenter(lastNavPosition||pos);setText("navStatus",elevation?"Nueva ruta · SOC proyectado, no medido":"Nueva ruta · elevación no disponible; SOC aproximado");
   if(newRoute.result.unserved>0){d.energyWarning=true;speakDrive("Atención. La batería estimada no alcanza para la nueva ruta.");setText("navStatus","Batería estimada insuficiente. Busca un lugar seguro para detenerte.")}else{d.energyWarning=false;speakDrive("Ruta actualizada")}
  }catch(e){if(drive===d){setText("navStatus","No se pudo recalcular. Mantén la conducción segura y revisa al detenerte.");setText("navInstruction","Ruta sin actualizar");setText("navDistance","Desvío");speakDrive("No se pudo actualizar la ruta")}}
  finally{if(drive===d)d.rerouting=false}
 }
 function updateDrive(pos){
- const d=drive;if(!d)return;const c=pos.coords,p=[c.latitude,c.longitude],now=Date.now(),r=d.r,valid=Number.isFinite(c.accuracy)&&c.accuracy<=60;
+ const d=drive;if(!d)return;const c=pos.coords,p=[c.latitude,c.longitude],now=Date.now(),r=d.r,valid=Number.isFinite(c.accuracy)&&c.accuracy<=60&&Number.isFinite(pos.timestamp)&&now-pos.timestamp<15000;
+ if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude))return;
  if(!liveMarker)liveMarker=L.marker(p,{icon:L.divIcon({className:"vehicle-marker",html:'<span>▲</span>',iconSize:[38,38],iconAnchor:[19,19]}),zIndexOffset:1000,interactive:false}).addTo(map);else liveMarker.setLatLng(p);
  if(valid){lastNavPosition=p;driveCenter(p);const el=liveMarker.getElement()?.querySelector("span");if(el&&Number.isFinite(c.heading))el.style.transform="rotate("+c.heading+"deg)"}
  const v=Number.isFinite(c.speed)&&c.speed>=0?c.speed:null;setText("navSpeed",v===null?"—":fmt(v*3.6,0));if(d.rerouting)return;
  const best=valid?projectRoute(r.samples,[c.longitude,c.latitude],d.lastS,c.accuracy):null;
  const matched=best&&best.dist<=Math.max(45,c.accuracy*1.5),off=best&&best.dist>Math.max(80,c.accuracy*2);
  if(!matched){
-  setText("navLimit","—");setText("navPower","—");$("speedWarning").hidden=true;setText("navInstruction",valid?"Sigue las señales de tránsito":"Buscando ubicación precisa");setText("navDistance",valid?"Fuera de ruta":"GPS");setText("navArrow","↑");d.lastFix=null;
+  setText("navEta","—");setText("navKm","—");setText("navTime","—");setText("navEnergy","—");setText("navArrival","—");setText("navLimit","—");setText("navPower","—");$("speedWarning").hidden=true;setText("navInstruction",valid?"Sigue las señales de tránsito":"Buscando ubicación precisa");setText("navDistance",valid?"Fuera de ruta":"GPS");setText("navArrow","↑");d.lastFix=null;
   if(off){if(!d.offCount)d.offSince=now;d.offCount++;setText("navStatus","Posible desvío · verificando ubicación");if(tomtomKey()&&$("autoReroute").checked&&shouldReroute(d,now))rerouteDrive(p,true)}
   else{d.offCount=0;d.offSince=0;setText("navStatus",valid?"Ubicación no confirmada en ruta":"GPS impreciso · "+fmt(c.accuracy||0,0)+" m")}
   return
@@ -90,6 +91,6 @@ $("navFollow").onclick=()=>{if(drive){drive.follow=true;if(lastNavPosition)drive
 $("navOverview").onclick=()=>{if(drive){drive.follow=false;map.fitBounds(L.geoJSON(drive.r.route.geometry).getBounds(),{padding:[40,40]})}};
 $("navMute").onclick=()=>{$("voiceNav").checked=!$("voiceNav").checked;$("navMute").textContent=$("voiceNav").checked?"🔊":"🔇";if(!$("voiceNav").checked&&"speechSynthesis" in window)speechSynthesis.cancel()};
 $("voiceNav").onchange=()=>{$("navMute").textContent=$("voiceNav").checked?"🔊":"🔇";if(!$("voiceNav").checked&&"speechSynthesis" in window)speechSynthesis.cancel()};
-$("reroute").onclick=()=>{if(drive&&lastNavPosition)rerouteDrive(lastNavPosition,false)};
+$("reroute").onclick=()=>{if(drive&&lastNavPosition&&!drive.rerouting){if(Date.now()-drive.lastRequest<15000){setText("navStatus","Espera a que la nueva ruta se estabilice.");return}rerouteDrive(lastNavPosition,false)}};
 $("mapGps").onclick=()=>{if(drive){drive.follow=true;if(lastNavPosition)driveCenter(lastNavPosition,17)}else $("gpsBtn").click()};
 map.on("dragstart",()=>{if(drive)drive.follow=false});
