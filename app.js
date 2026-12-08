@@ -23,6 +23,7 @@ $("clear").onclick=()=>{if(busy||addressBusy)return;resetAddress("origin");reset
 async function json(url,options={}){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);try{const res=await fetch(url,{...options,signal:ctrl.signal});if(!res.ok)throw Error("Servicio externo: HTTP "+res.status);return await res.json()}finally{clearTimeout(timer)}}
 let addressBusy=false,lastAddressRequest=0;
 const addressCache=new Map();
+let suggestionTimers={},suggestionTokens={origin:0,dest:0};
 function resetAddress(k){$(k+"Address").value="";$(k+"Results").replaceChildren()}
 function norm(q){return String(q||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()}
 function expandAddress(q){return q.trim().replace(/\b(?:av|avda)\.?\s+/gi,"Avenida ").replace(/\b(?:psje|pje|psj)\.?\s+/gi,"Pasaje ").replace(/\bsta\.?\s+/gi,"Santa ").replace(/\bsto\.?\s+/gi,"Santo ").replace(/(?:#|n[°º])\s*(?=\d)/gi,"").replace(/\s+/g," ")}
@@ -34,7 +35,7 @@ function rankAddress(rows,street,city,number){
     const cityMatch=!locality||locality.split(" ").every(w=>text.split(" ").includes(w));
     r.exactNumber=!!number&&norm(r.number)===norm(number);
     r.score=(words.length?matches/words.length*50:0)+(cityMatch?30:0)+(r.exactNumber?80:0)+(r.road?5:0);
-    r.approx=!!number&&(!r.exactNumber||matches<words.length||!cityMatch);
+    r.approx=!!r.interpolated||!!number&&(!r.exactNumber||matches<words.length||!cityMatch);if(r.source==="HERE")r.score+=12;
   }
   return rows.filter(r=>Number.isFinite(r.lat)&&Number.isFinite(r.lon)).sort((a,b)=>b.score-a.score).filter((r,i,a)=>!a.slice(0,i).some(x=>norm(x.label)===norm(r.label)&&Math.abs(x.lat-r.lat)<.001&&Math.abs(x.lon-r.lon)<.001)).slice(0,10)
 }
@@ -54,7 +55,7 @@ async function photonSearch(q){
   })
 }
 async function search(k){
-  if(busy||addressBusy)return;
+  if(busy||addressBusy)return;clearTimeout(suggestionTimers[k]);suggestionTokens[k]++;
   const input=$(k+"Address"),raw=input.value.trim(),city=$(k+"City").value.trim(),out=$(k+"Results");
   out.replaceChildren();
   const coordinate=raw.match(/^(-?\d{1,2}(?:\.\d+)?)[,\s]+(-?\d{1,3}(?:\.\d+)?)$/);
@@ -65,14 +66,14 @@ async function search(k){
   const q=[streetFull,locality].filter(Boolean).join(", ");
   addressBusy=true;$("searchOrigin").disabled=$("searchDest").disabled=true;out.textContent="Buscando direcciones…";
   try{
-    const cacheKey=norm(q);let data=addressCache.get(cacheKey),partial=false;
+    const cacheKey=(hereKey()?"HERE:":"OSM:")+norm(q);let data=addressCache.get(cacheKey),partial=false;
     if(!data){
-      const results=await Promise.allSettled([photonSearch(q),nominatimSearch(locality&&number?{street:number+" "+street,city:locality}:{q})]);
+      const results=await Promise.allSettled(hereKey()?[hereSearch(q),hereSearch(q,true)]:[photonSearch(q),nominatimSearch(locality&&number?{street:number+" "+street,city:locality}:{q})]);
       if(results.every(x=>x.status==="rejected"))throw Error("Buscadores temporalmente indisponibles");
       partial=results.some(x=>x.status==="rejected");
       data=results.flatMap(x=>x.status==="fulfilled"?x.value:[]);
       if(number&&!data.some(r=>norm(r.number)===norm(number))){
-        try{data.push(...await photonSearch([street,locality].filter(Boolean).join(", ")))}catch{partial=true}
+        try{data.push(...await (hereKey()?hereSearch([street,locality].filter(Boolean).join(", ")):photonSearch([street,locality].filter(Boolean).join(", "))))}catch{partial=true}
       }
       if(addressCache.size>=50)addressCache.delete(addressCache.keys().next().value);
       if(!partial)addressCache.set(cacheKey,data);
@@ -91,6 +92,18 @@ async function search(k){
 }
 $("originForm").onsubmit=e=>{e.preventDefault();search("origin")};
 $("destForm").onsubmit=e=>{e.preventDefault();search("dest")};
+for(const k of ["origin","dest"]){
+  $(k+"Address").addEventListener("input",()=>{
+    clearTimeout(suggestionTimers[k]);const token=++suggestionTokens[k],q=$(k+"Address").value.trim(),city=$(k+"City").value.trim(),out=$(k+"Results");out.replaceChildren();
+    if(!hereKey()||!$("autoSuggest").checked||q.length<4||busy||addressBusy)return;
+    suggestionTimers[k]=setTimeout(async()=>{try{if(token!==suggestionTokens[k]||busy||addressBusy)return;const rows=await hereSearch([q,city].filter(Boolean).join(", "),true);if(token!==suggestionTokens[k]||busy||addressBusy||$(k+"Address").value.trim()!==q)return;out.replaceChildren();for(const r of rows.slice(0,6)){const b=document.createElement("button");b.type="button";b.className="routecard";b.textContent=r.label+(r.interpolated?" · aproximada":"");b.onclick=()=>{if(busy)return;suggestionTokens[k]++;setPoint(k,[r.lat,r.lon],r.label+(r.interpolated?" (aproximada)":""));$(k+"Address").value=r.label;out.replaceChildren();map.setView([r.lat,r.lon],16)};out.append(b)}}catch{if(token===suggestionTokens[k])out.textContent="Sugerencias no disponibles; pulsa Buscar."}},750)
+  })
+}
+try{$("hereKey").value=sessionStorage.getItem("ev-here-key")||""}catch{}
+function updateProvider(){const enabled=!!hereKey();$("providerStatus").textContent=enabled?"HERE configurado · tráfico y límites sujetos a disponibilidad":"Modo gratuito · sin tráfico en vivo ni límites confirmados";$("avoidTolls").disabled=$("avoidHighways").disabled=$("autoSuggest").disabled=!enabled;if(!enabled){$("avoidTolls").checked=$("avoidHighways").checked=$("autoSuggest").checked=false}}
+$("saveHere").onclick=()=>{if(busy||addressBusy)return;try{sessionStorage.setItem("ev-here-key",hereKey())}catch{}addressCache.clear();clearRoutes();updateProvider();status(hereKey()?"Clave guardada en esta sesión. Busca direcciones o calcula una ruta para verificarla.":"Modo gratuito activado.")};
+updateProvider();
+
 
 function hav(a,b){const r=Math.PI/180,dl=(b[0]-a[0])*r,dp=(b[1]-a[1])*r,h=Math.sin(dp/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dl/2)**2;return 6371000*2*Math.asin(Math.min(1,Math.sqrt(h)))}
 function sampleRoute(route){
@@ -111,8 +124,8 @@ function toggleBusy(v){busy=v;for(const id of ["calculate","clear","gpsBtn","ori
 $("calculate").onclick=async()=>{if(busy||addressBusy)return;if(!points.origin||!points.dest){status("Selecciona origen y destino.",true);return}let p;try{p=config();saveConfig()}catch(e){status(e.message,true);return}clearRoutes();toggleBusy(true);try{
   const delay=Math.max(0,1100-(Date.now()-lastQuery));if(delay)await new Promise(r=>setTimeout(r,delay));lastQuery=Date.now();
   status("Consultando rutas de carretera…");const path=[points.origin,points.dest].map(x=>x[1]+","+x[0]).join(";");
-  const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=true&steps=true&overview=full&geometries=geojson");if(data.code!=="Ok"||!data.routes?.length)throw Error("No se encontró ruta vehicular.");
-  const next=[];for(const [i,r] of data.routes.slice(0,3).entries()){status("Consultando altitud de la ruta "+(i+1)+"…");const samples=sampleRoute(r);let elevation=true;try{await elevations(samples)}catch{elevation=false;samples.forEach(x=>x.z=0)}next.push({route:r,samples,elevation,result:simulate(samples,p),p})}routes=next;
+  let available;if(hereKey()){available=await getHereRoutes(points.origin,points.dest)}else{const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=true&steps=true&overview=full&geometries=geojson");if(data.code!=="Ok"||!data.routes?.length)throw Error("No se encontró ruta vehicular.");available=data.routes}
+  const next=[];for(const [i,r] of available.slice(0,3).entries()){status("Consultando altitud de la ruta "+(i+1)+"…");const samples=r.samples||sampleRoute(r);let elevation=true;try{await sampledElevation(samples)}catch{elevation=false;samples.forEach(x=>x.z=0)}next.push({route:r,samples,elevation,result:simulate(samples,p),p})}routes=next;
   chosen=bestIndex();render();status(routes.length+" ruta(s) calculada(s). "+(routes.every(x=>x.elevation)?"Elevación incluida.":"Hay rutas sin elevación: escenario plano."));$("maphint").textContent="Verde: ruta seleccionada · gris: alternativas.";
 }catch(e){status("No se pudo calcular: "+e.message+". Intenta nuevamente o cambia los puntos.",true)}finally{toggleBusy(false)}};
 function bestIndex(){const available=routes.map((r,i)=>({r,i})).filter(x=>x.r.result.unserved<1e-6);const candidates=available.length?available:routes.map((r,i)=>({r,i}));return candidates.reduce((a,b)=>b.r.result.draw+b.r.result.unserved<a.r.result.draw+a.r.result.unserved?b:a).i}
@@ -129,18 +142,29 @@ function render(){
   lines[chosen].bringToFront();map.fitBounds(lines[chosen].getBounds(),{padding:[25,25]});
   const r=routes[chosen],x=r.result,km=r.route.distance/1000;
   metrics("metrics",[["Consumo neto",fmt(x.draw,2)+" kWh"],["Consumo medio",fmt(x.draw/km*100,1)+" kWh/100 km"],["Batería al llegar",fmt(x.soc,1)+" %"],["Tiempo simulado",minutes(x.elapsed)],["Distancia",fmt(km)+" km"],["Regeneración",fmt(x.regen,2)+" kWh"],["Desnivel positivo",r.elevation?fmt(x.up,0)+" m":"N/D"],["Costo equivalente",x.draw>=0?"$"+fmt(x.draw*r.p.price,0):"No aplica"],["Auxiliares",fmt(x.aux,2)+" kWh"]]);
-  const warnings=[];if(!r.elevation)warnings.push("Sin datos de altitud: cálculo en terreno plano.");if(routes.some(z=>!z.elevation)&&routes.length>1)warnings.push("La comparación energética puede no ser válida si falta altitud.");if(x.unserved>1e-6)warnings.push("La carga inicial no alcanza: faltan al menos "+fmt(x.unserved,2)+" kWh. El consumo mostrado está limitado por la batería.");const warning=$("warning");warning.textContent=warnings.join(" ");warning.className=warnings.length?"notice":"";
+  const warnings=[];if(r.route.provider!=="HERE")warnings.push("Modo gratuito: no hay límites por tramo ni tráfico en vivo confirmados.");if(!r.elevation)warnings.push("Sin datos de altitud: cálculo en terreno plano.");if(routes.some(z=>!z.elevation)&&routes.length>1)warnings.push("La comparación energética puede no ser válida si falta altitud.");if(x.unserved>1e-6)warnings.push("La carga inicial no alcanza: faltan al menos "+fmt(x.unserved,2)+" kWh. El consumo mostrado está limitado por la batería.");const warning=$("warning");warning.textContent=warnings.join(" ");warning.className=warnings.length?"notice":"";
   if(r.elevation)plot("elevationChart",x.trace,"alt","m");else $("elevationChart").textContent="Elevación no disponible.";plot("batteryChart",x.trace,"soc","%");
-  const steps=$("steps");steps.replaceChildren();for(const leg of r.route.legs)for(const step of leg.steps){const li=document.createElement("li");li.textContent=instruction(step)+" · "+fmt(step.distance/1000,2)+" km";steps.append(li)}
+  renderTraffic(r);const steps=$("steps");steps.replaceChildren();for(const leg of r.route.legs)for(const step of leg.steps){const li=document.createElement("li");li.textContent=instruction(step)+" · "+fmt(step.distance/1000,2)+" km";steps.append(li)}
 }
-function instruction(s){const m=s.maneuver||{},turn={"left":"a la izquierda","right":"a la derecha","slight left":"levemente a la izquierda","slight right":"levemente a la derecha","sharp left":"cerrado a la izquierda","sharp right":"cerrado a la derecha","straight":"recto","uturn":"en U"};const type={"depart":"Inicia el recorrido","arrive":"Llegada al destino","turn":"Gira","continue":"Continúa","merge":"Incorpórate","fork":"Toma la bifurcación","roundabout":"En la rotonda, toma la salida "+(m.exit||""),"rotary":"En la rotonda, toma la salida "+(m.exit||""),"exit roundabout":"Sal de la rotonda","on ramp":"Toma el acceso","off ramp":"Toma la salida","end of road":"Al final de la vía, gira"};return (type[m.type]||"Continúa")+" "+(m.type==="arrive"||m.type==="depart"?"":turn[m.modifier]||"")+(s.name?" · "+s.name:"")}
-function stopNav(){if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}if(liveMarker){map.removeLayer(liveMarker);liveMarker=null}$("navigation").hidden=true;$("navStart").disabled=false}
+function renderTraffic(r){
+  const info=$("trafficInfo");info.replaceChildren();const route=r.route,enabled=route.provider==="HERE";
+  $("refreshTraffic").disabled=!enabled;
+  const title=document.createElement("p");title.textContent=enabled?"HERE · consulta "+new Date(route.queriedAt).toLocaleString("es-CL")+" · límites disponibles en "+fmt(route.knownDistance/route.distance*100,0)+"% del recorrido.":"Sin datos de tráfico o límites legales confirmados.";info.append(title);
+  if(enabled){const delay=document.createElement("p");delay.textContent="Diferencia frente al tiempo base: "+minutes(Math.max(0,route.duration-route.baseDuration))+" · estimación del proveedor.";info.append(delay);const ul=document.createElement("ul");for(const issue of route.issues){const li=document.createElement("li");li.textContent=issue.severity+" · "+issue.text;ul.append(li)}if(route.issues.length)info.append(ul);else{const p=document.createElement("p");p.textContent="No se reportan incidencias en la respuesta. No garantiza vía despejada.";info.append(p)}
+    for(const seg of route.segments){if(!seg.incident&&!(Number.isFinite(seg.traffic)&&seg.base>0&&seg.traffic/seg.base<.65))continue;const line=L.polyline(seg.coords.map(c=>[c[1],c[0]]),{color:seg.incident?"#b42318":"#e39816",weight:8,opacity:.85,interactive:false}).addTo(map);lines.push(line)}
+  }
+}
+$("refreshTraffic").onclick=()=>{if(!busy&&watch===null)$("calculate").click();else status("Detén la navegación y actualiza la ruta cuando estés estacionado.",true)};
+function instruction(s){if(s.instruction)return s.instruction;const m=s.maneuver||{},turn={"left":"a la izquierda","right":"a la derecha","slight left":"levemente a la izquierda","slight right":"levemente a la derecha","sharp left":"cerrado a la izquierda","sharp right":"cerrado a la derecha","straight":"recto","uturn":"en U"};const type={"depart":"Inicia el recorrido","arrive":"Llegada al destino","turn":"Gira","continue":"Continúa","merge":"Incorpórate","fork":"Toma la bifurcación","roundabout":"En la rotonda, toma la salida "+(m.exit||""),"rotary":"En la rotonda, toma la salida "+(m.exit||""),"exit roundabout":"Sal de la rotonda","on ramp":"Toma el acceso","off ramp":"Toma la salida","end of road":"Al final de la vía, gira"};return (type[m.type]||"Continúa")+" "+(m.type==="arrive"||m.type==="depart"?"":turn[m.modifier]||"")+(s.name?" · "+s.name:"")}
+let lastNavPosition=null;
+function stopNav(){if("speechSynthesis" in window)speechSynthesis.cancel();if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}if(liveMarker){map.removeLayer(liveMarker);liveMarker=null}$("navigation").hidden=true;$("navStart").disabled=false}
 $("navStop").onclick=stopNav;
-$("navStart").onclick=()=>{if(!routes.length||!navigator.geolocation)return;const r=routes[chosen];let prevFix=null;const maneuvers=[];let cumulative=0;for(const leg of r.route.legs)for(const step of leg.steps){maneuvers.push({s:cumulative,step});cumulative+=step.distance}$("navigation").hidden=false;$("navStart").disabled=true;$("navStatus").textContent="Esperando señal GPS…";$("navigation").scrollIntoView({block:"nearest",behavior:"smooth"});watch=navigator.geolocation.watchPosition(pos=>{if(watch===null)return;const c=pos.coords,p=[c.latitude,c.longitude],lonlat=[c.longitude,c.latitude];if(!liveMarker)liveMarker=L.circleMarker(p,{radius:10,color:"white",weight:3,fillColor:"#257ae5",fillOpacity:1}).addTo(map);else liveMarker.setLatLng(p);
+$("reroute").onclick=()=>{if(busy||!lastNavPosition)return;const pos=lastNavPosition;stopNav();setPoint("origin",pos,"Última posición GPS");status("Actualiza el porcentaje real de batería y pulsa Calcular rutas.")};
+$("navStart").onclick=()=>{if(!routes.length||!navigator.geolocation)return;lastNavPosition=null;const r=routes[chosen];let prevFix=null,lastSpoken="",lastPosition=null;const maneuvers=[];let cumulative=0;for(const leg of r.route.legs)for(const step of leg.steps){maneuvers.push({s:cumulative,step});cumulative+=step.distance}$("navigation").hidden=false;$("navStart").disabled=true;$("navStatus").textContent="Esperando señal GPS…";$("navigation").scrollIntoView({block:"nearest",behavior:"smooth"});watch=navigator.geolocation.watchPosition(pos=>{if(watch===null)return;const c=pos.coords,p=[c.latitude,c.longitude],lonlat=[c.longitude,c.latitude];if(c.accuracy<=100){lastPosition=p;lastNavPosition=p}if(!liveMarker)liveMarker=L.circleMarker(p,{radius:10,color:"white",weight:3,fillColor:"#257ae5",fillOpacity:1}).addTo(map);else liveMarker.setLatLng(p);
   let best={dist:Infinity,s:0,i:0};for(let i=1;i<r.samples.length;i++){const a=r.samples[i-1],b=r.samples[i],cos=Math.cos(c.latitude*Math.PI/180),dx=(b.c[0]-a.c[0])*cos,dy=b.c[1]-a.c[1],px=(lonlat[0]-a.c[0])*cos,py=lonlat[1]-a.c[1],f=Math.max(0,Math.min(1,(px*dx+py*dy)/(dx*dx+dy*dy||1))),near=[a.c[0]+f*(b.c[0]-a.c[0]),a.c[1]+f*(b.c[1]-a.c[1])],dist=hav(lonlat,near);if(dist<best.dist)best={dist,s:a.s+f*(b.s-a.s),i,f}}
   const speed=Number.isFinite(c.speed)&&c.speed>=0?fmt(c.speed*3.6,0)+" km/h":"N/D";
   const reliable=best.dist<Math.max(100,c.accuracy*2)&&c.accuracy<=100;let remaining="N/D",soc="N/D";if(reliable){remaining=fmt(Math.max(0,r.route.distance-best.s)/1000)+" km";const a=r.result.trace[best.i-1],b=r.result.trace[best.i];if(a&&b)soc=fmt(a.soc+best.f*(b.soc-a.soc),1)+" %"}
-  let power="N/D",next="N/D";if(reliable){const a=r.samples[best.i-1],b=r.samples[best.i],v=c.speed,p=r.p;if(a&&b&&Number.isFinite(v)&&v>=0&&r.elevation){const dt=prevFix?(pos.timestamp-prevFix.time)/1000:0,acc=dt>0.5&&dt<10?Math.max(-3,Math.min(3,(v-prevFix.speed)/dt)):0,grade=Math.atan2(b.z-a.z,b.s-a.s),rel=v+p.wind/3.6,force=p.mass*(acc+9.81*(Math.sin(grade)+p.crr*Math.cos(grade)))+0.5*1.225*p.cda*rel*Math.abs(rel),mech=force*v/1000;power=fmt((mech>=0?mech/p.eff:-Math.min(-mech*p.regen,p.regenKW))+p.aux,1)+" kW";prevFix={time:pos.timestamp,speed:v}}else prevFix=null;const upcoming=maneuvers.find(m=>m.s>best.s+15)||maneuvers.at(-1);if(upcoming)next=instruction(upcoming.step)+" · "+fmt(Math.max(0,upcoming.s-best.s),0)+" m"}else prevFix=null;metrics("live",[["Velocidad GPS",speed],["Distancia restante",remaining],["Batería proyectada",soc],["Potencia estimada",power],["Precisión GPS",fmt(c.accuracy,0)+" m"]]);$("navStatus").textContent=reliable?"Próxima indicación: "+next+". SOC proyectado, no medido. Potencia aproximada según GPS y terreno.":"GPS impreciso o fuera de ruta; detén el seguimiento y recalcula cuando estés estacionado.";map.panTo(p,{animate:true});
+  let power="N/D",next="N/D";if(reliable){const a=r.samples[best.i-1],b=r.samples[best.i],v=c.speed,p=r.p;if(a&&b&&Number.isFinite(v)&&v>=0&&r.elevation){const dt=prevFix?(pos.timestamp-prevFix.time)/1000:0,acc=dt>0.5&&dt<10?Math.max(-3,Math.min(3,(v-prevFix.speed)/dt)):0,grade=Math.atan2(b.z-a.z,b.s-a.s),rel=v+p.wind/3.6,force=p.mass*(acc+9.81*(Math.sin(grade)+p.crr*Math.cos(grade)))+0.5*1.225*p.cda*rel*Math.abs(rel),mech=force*v/1000;power=fmt((mech>=0?mech/p.eff:-Math.min(-mech*p.regen,p.regenKW))+p.aux,1)+" kW";prevFix={time:pos.timestamp,speed:v}}else prevFix=null;const upcoming=maneuvers.find(m=>m.s>best.s+15)||maneuvers.at(-1);if(upcoming)next=instruction(upcoming.step)+" · "+fmt(Math.max(0,upcoming.s-best.s),0)+" m"}else prevFix=null;const limit=reliable?r.samples[best.i]?.limit:null;const speeding=Number.isFinite(limit)&&Number.isFinite(c.speed)&&c.speed*3.6>limit+3;const speedValue=Number.isFinite(limit)?fmt(limit,0)+" km/h":"N/D";$("speedWarning").textContent=speeding?"Velocidad superior al límite informado. Respeta señalización vial.":"";$("speedWarning").hidden=!speeding;if(reliable&&$("voiceNav").checked&&next!=="N/D"&&"speechSynthesis" in window){const msg=next.split(" · ").slice(0,-1).join(" · ");const distance=Number(next.match(/([\d.,]+) m$/)?.[1]?.replace(/\./g,"").replace(",","."));if(msg!==lastSpoken&&distance<400){lastSpoken=msg;const u=new SpeechSynthesisUtterance(next);u.lang="es-CL";speechSynthesis.speak(u)}}metrics("live",[["Velocidad GPS",speed],["Límite informado",speedValue],["Distancia restante",remaining],["Batería proyectada",soc],["Potencia estimada",power],["Precisión GPS",fmt(c.accuracy,0)+" m"]]);$("navStatus").textContent=reliable?"Próxima indicación: "+next+". SOC proyectado, no medido. Potencia aproximada según GPS y terreno.":"GPS impreciso o fuera de ruta; detén el seguimiento y recalcula cuando estés estacionado.";map.panTo(p,{animate:true});
 },e=>{$("navStatus").textContent="Error GPS: "+e.message;}, {enableHighAccuracy:true,maximumAge:1000,timeout:15000})};
 history=storageGet("ev-history",[]);if(!Array.isArray(history))history=[];
 function showHistory(){const el=$("history");el.replaceChildren();if(!history.length){el.textContent="Todavía no hay viajes guardados.";return}history.forEach((h,i)=>{const row=document.createElement("div");row.className="entry";const title=document.createElement("b"),sub=document.createElement("small"),del=document.createElement("button");title.textContent=h.date+" · "+fmt(h.km)+" km · "+fmt(h.kwh,2)+" kWh";sub.textContent="Batería inicial "+fmt(h.soc,0)+" % · llegada proyectada "+fmt(h.arrival,1)+" %";del.textContent="Eliminar";del.className="ghost";del.onclick=()=>{history.splice(i,1);storagePut("ev-history",history);showHistory()};row.append(title,sub,del);el.append(row)})}
