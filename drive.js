@@ -35,7 +35,7 @@ function showDrivePlan(r){
 }
 function startDrive(){
  if(!routes.length||busy||watch!==null)return;if(!navigator.geolocation){status("GPS no disponible.",true);return}
- const r=routes[chosen];if(r.result.unserved>1e-6){status("La carga indicada no alcanza para esta ruta. Revisa el SOC antes de navegar.",true);return}
+ const r=routes[chosen];if(r.elevationPending){status("Espera la actualización de energía antes de iniciar otro viaje.",true);return}if(r.result.unserved>1e-6){status("La carga indicada no alcanza para esta ruta. Revisa el SOC antes de navegar.",true);return}
  const tripId=calCapture(true);lastNavPosition=null;driveGeneration++;
  drive={r,tripId,rerouted:false,maneuvers:routeManeuvers(r),follow:true,lastS:null,lastFix:null,lastSoc:r.p.soc,offCount:0,offSince:0,lastRequest:0,requests:[],rerouting:false,lastSpoken:"",arrived:false,manual:false,energyWarning:false};
  $("navigation").hidden=false;document.body.classList.add("driving");$("navStart").disabled=true;$("autoReroute").disabled=!tomtomKey();$("autoReroute").checked=!!tomtomKey();
@@ -48,7 +48,7 @@ async function rerouteDrive(pos,automatic){
  const d=drive;if(!d||d.rerouting||busy||!points.dest)return;
  if(automatic&&(!tomtomKey()||!$("autoReroute").checked))return;
  const now=Date.now();if(automatic&&!shouldReroute(d,now))return;if(d.requests.filter(t=>now-t<3600000).length>=8){setText("navStatus","Límite de recálculos por hora alcanzado. Revisa la ruta al estacionar.");return}
- d.rerouting=true;d.lastRequest=now;d.requests=d.requests.filter(t=>now-t<3600000);d.requests.push(now);setText("navStatus","Buscando nueva ruta…");$("reroute").disabled=true;setText("navInstruction","Sigue la señalización vial");setText("navDistance","Desvío");setText("navArrow","↑");setText("navLimit","—");
+ d.rerouting=true;d.lastRequest=now;d.requests=d.requests.filter(t=>now-t<3600000);d.requests.push(now);setText("navStatus","Buscando nueva ruta…");$("reroute").disabled=true;setText("navInstruction","Sigue la señalización vial");setText("navDistance","Desvío");setText("navArrow","↑");setText("navLimit","—");setText("navArrival","—");setText("navEnergy","—");setText("navEta","—");setText("navKm","—");setText("navTime","—");
  try{
   let available;if(tomtomKey())available=await getTomtomRoutes(pos,points.dest,{single:true});else{const path=[pos,points.dest].map(x=>x[1]+","+x[0]).join(";");const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=false&steps=true&overview=full&geometries=geojson",{timeout:12000});available=data.routes||[]}
   if(drive!==d)return;if(!available.length)throw Error("No hay ruta disponible");
@@ -67,15 +67,16 @@ async function rerouteDrive(pos,automatic){
 async function updateRouteElevation(d,r){
  const samples=r.samples.map(s=>({...s}));let elevation=true;
  try{await sampledElevation(samples)}catch{elevation=false;samples.forEach(s=>s.z=0)}
- if(drive!==d||d.r!==r)return;
+ if(!routes.includes(r)||d.r!==r)return;
  r.samples=samples;r.elevation=elevation;r.elevationPending=false;r.result=simulate(samples,r.p);
+ if(drive!==d){if(!drive&&!busy&&routes[chosen]===r)render();return}
  d.energyWarning=r.result.unserved>1e-6;
  if(d.energyWarning)speakDrive("Atención. La batería estimada no alcanza para la nueva ruta.");
  setText("navStatus",d.energyWarning?"Batería estimada insuficiente.":elevation?"Energía actualizada":"Sin altitud · energía estimada en plano");
- if(d.lastS===null)showDrivePlan(r);
+ if(d.lastS===null)showDrivePlan(r);else if(d.latestFix)updateDrive(d.latestFix);
 }
 function updateDrive(pos){
- const d=drive;if(!d)return;const c=pos.coords,p=[c.latitude,c.longitude],now=Date.now(),r=d.r,valid=Number.isFinite(c.accuracy)&&c.accuracy<=60&&Number.isFinite(pos.timestamp)&&now-pos.timestamp<15000;
+ const d=drive;if(!d)return;d.latestFix=pos;const c=pos.coords,p=[c.latitude,c.longitude],now=Date.now(),r=d.r,valid=Number.isFinite(c.accuracy)&&c.accuracy<=60&&Number.isFinite(pos.timestamp)&&now-pos.timestamp<15000;
  if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude))return;
  if(!liveMarker)liveMarker=L.marker(p,{icon:L.divIcon({className:"vehicle-marker",html:'<span>▲</span>',iconSize:[38,38],iconAnchor:[19,19]}),zIndexOffset:1000,interactive:false}).addTo(map);else liveMarker.setLatLng(p);
  if(valid){lastNavPosition=p;driveCenter(p);const el=liveMarker.getElement()?.querySelector("span");if(el&&Number.isFinite(c.heading))el.style.transform="rotate("+c.heading+"deg)"}
