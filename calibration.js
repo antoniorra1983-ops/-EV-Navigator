@@ -44,14 +44,14 @@ function calCapture(silent=false){
  if(r.result.unserved>1e-6){if(!silent)calStatus("La batería estimada no alcanza para este viaje.",true);return false}
  const snapshot=calSnapshot(r,r.p.regenMode==="high"?"high":"standard");
  const existing=calData.pending.find(x=>x.baseline===snapshot.baseline&&x.signature===snapshot.signature&&x.mode===snapshot.mode&&x.origin===snapshot.origin&&x.destination===snapshot.destination&&Math.abs(x.km-snapshot.km)<.05&&Math.abs(x.initial-snapshot.initial)<.01&&Date.now()-Date.parse(x.date)<600000);
- if(existing){if(!silent){calRender(existing.id);calStatus("Este viaje ya está guardado para ingresar el dato real.");$("calibration").scrollIntoView({behavior:"smooth",block:"start"})}return existing.id}
+ if(existing){if(!silent){calRender(existing.id);calStatus("Este viaje ya está guardado para ingresar el dato real.");showScreen("trips")}return existing.id}
  if(calData.pending.length>=30){if(!silent)calStatus("Completa o elimina un viaje pendiente antes de guardar otro.",true);return false}
  calData.pending.unshift(snapshot);const ok=calSave();calRender(snapshot.id);
  calStatus(ok?"Viaje guardado. Completa los datos reales al llegar.":"No se pudo guardar localmente; no cierres la app.",!ok);
- if(!silent)$("calibration").scrollIntoView({behavior:"smooth",block:"start"});return snapshot.id
+ if(!silent)showScreen("trips");return snapshot.id
 }
 function calMarkRerouted(id){const s=calData.pending.find(x=>x.id===id);if(s){s.rerouted=true;calSave()}}
-function calOpenTrip(id,message){calRender(id);if(message)calStatus(message);$("calibration").scrollIntoView({behavior:"smooth",block:"start"});}
+function calOpenTrip(id,message){calRender(id);if(message)calStatus(message);showScreen("trips");}
 function calComparison(s,actual,km,final){
  const delta=actual===null?null:actual-s.predicted;
  return {theory:s.predicted,actual,delta,pct:delta!==null&&Math.abs(s.predicted)>.05?100*delta/Math.abs(s.predicted):null,theoryAvg:s.predicted/(s.plannedKm||s.km)*100,realAvg:actual===null||!(km>0)?null:actual/km*100,theorySoc:s.arrival,realSoc:final,km,plannedKm:s.plannedKm||s.km}
