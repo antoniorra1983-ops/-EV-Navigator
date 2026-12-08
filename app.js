@@ -11,7 +11,7 @@ function saveConfig(){config();return storagePut("ev-settings",Object.fromEntrie
 function status(s,error=false){$("status").textContent=s;$("status").classList.toggle("error",error)}
 function selectPoint(k){selectedPoint=k;$("maphint").textContent="Toca el mapa para seleccionar "+(k==="origin"?"el origen.":"el destino.");$("map").scrollIntoView({block:"nearest",behavior:"smooth"})}
 function clearRoutes(){stopNav();routes=[];lines.forEach(l=>map.removeLayer(l));lines=[];$("routes").hidden=true}
-function setPoint(k,p,label){clearRoutes();points[k]=p;if(markers[k])map.removeLayer(markers[k]);markers[k]=L.circleMarker(p,{radius:9,color:"white",weight:3,fillColor:k==="origin"?"#087f65":"#d34e4e",fillOpacity:1}).addTo(map).bindTooltip(k==="origin"?"Origen":"Destino");$(k==="origin"?"originLabel":"destLabel").textContent=label||coord(p);if(points.origin&&points.dest){map.fitBounds(L.latLngBounds([points.origin,points.dest]),{padding:[35,35],maxZoom:16});status("Origen y destino seleccionados.");$("maphint").textContent="Puntos listos. Pulsa Calcular rutas."}else{selectedPoint=k==="origin"?"dest":"origin";$("maphint").textContent="Toca el mapa para seleccionar "+(selectedPoint==="dest"?"el destino.":"el origen.");status("Selecciona el punto restante.")}}
+function setPoint(k,p,label){resetAddress(k);clearRoutes();points[k]=p;if(markers[k])map.removeLayer(markers[k]);markers[k]=L.circleMarker(p,{radius:9,color:"white",weight:3,fillColor:k==="origin"?"#087f65":"#d34e4e",fillOpacity:1}).addTo(map).bindTooltip(k==="origin"?"Origen":"Destino");$(k==="origin"?"originLabel":"destLabel").textContent=label||coord(p);if(points.origin&&points.dest){map.fitBounds(L.latLngBounds([points.origin,points.dest]),{padding:[35,35],maxZoom:16});status("Origen y destino seleccionados.");$("maphint").textContent="Puntos listos. Pulsa Calcular rutas."}else{selectedPoint=k==="origin"?"dest":"origin";$("maphint").textContent="Toca el mapa para seleccionar "+(selectedPoint==="dest"?"el destino.":"el origen.");status("Selecciona el punto restante.")}}
 map.on("click",e=>{if(!busy&&watch===null)setPoint(selectedPoint,[e.latlng.lat,e.latlng.lng])});
 $("originBtn").onclick=()=>selectPoint("origin");$("destBtn").onclick=()=>selectPoint("dest");
 $("gpsBtn").onclick=()=>{if(busy)return;if(!navigator.geolocation){status("GPS no disponible.",true);return}status("Solicitando ubicación…");navigator.geolocation.getCurrentPosition(p=>{if(!busy){setPoint("origin",[p.coords.latitude,p.coords.longitude],"Ubicación GPS");map.setView(points.origin,15)}},e=>status("No se pudo obtener GPS: "+e.message,true),{enableHighAccuracy:true,timeout:15000,maximumAge:5000})};
@@ -19,10 +19,48 @@ $("settingsBtn").onclick=()=>{$("settings").hidden=!$("settings").hidden;if(!$("
 $("model").onchange=()=>{if($("model").value!=="custom")$("capacity").value=$("model").value};
 $("capacity").onchange=()=>{if($("capacity").value!==$("model").value)$("model").value="custom"};
 $("saveSettings").onclick=()=>{try{let saved=saveConfig();$("settings").hidden=true;status(saved?"Ajustes guardados. Recalcula la ruta para aplicarlos.":"Ajustes aplicados, pero no fue posible guardarlos.");if(routes.length)recompute()}catch(e){status(e.message,true)}};
-$("clear").onclick=()=>{if(busy)return;clearRoutes();Object.values(markers).forEach(m=>map.removeLayer(m));markers={};points={};$("originLabel").textContent=$("destLabel").textContent="Sin seleccionar";selectedPoint="origin";$("maphint").textContent="Toca el mapa para seleccionar el origen.";status("Selecciona dos puntos en el mapa.")};
+$("clear").onclick=()=>{if(busy||addressBusy)return;resetAddress("origin");resetAddress("dest");clearRoutes();Object.values(markers).forEach(m=>map.removeLayer(m));markers={};points={};$("originLabel").textContent=$("destLabel").textContent="Sin seleccionar";selectedPoint="origin";$("maphint").textContent="Toca el mapa para seleccionar el origen.";status("Busca las direcciones o selecciona dos puntos en el mapa.")};
 async function json(url,options={}){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);try{const res=await fetch(url,{...options,signal:ctrl.signal});if(!res.ok)throw Error("Servicio externo: HTTP "+res.status);return await res.json()}finally{clearTimeout(timer)}}
-async function search(k){if(busy)return;const key=$("key").value.trim(),q=$("address").value.trim(),out=$("searchResults");out.replaceChildren();if(!key||!q){status("Ingresa una clave de openrouteservice y una dirección.",true);return}try{const data=await json("https://api.openrouteservice.org/geocode/search?api_key="+encodeURIComponent(key)+"&text="+encodeURIComponent(q)+"&boundary.country=CL&size=5");if(!data.features?.length)throw Error("No se encontraron direcciones.");for(const f of data.features){const b=document.createElement("button");b.className="routecard";b.textContent=f.properties.label;b.onclick=()=>{if(!busy){setPoint(k,[f.geometry.coordinates[1],f.geometry.coordinates[0]],f.properties.label);out.replaceChildren()}};out.append(b)}status("Selecciona una dirección de la lista.")}catch(e){status("Búsqueda no disponible: "+e.message,true)}}
-$("searchOrigin").onclick=()=>search("origin");$("searchDest").onclick=()=>search("dest");
+let addressBusy=false,lastAddressRequest=0;
+const addressCache=new Map();
+const geocoder="https://nominatim.openstreetmap.org/search";
+function resetAddress(k){$(k+"Address").value="";$(k+"Results").replaceChildren()}
+async function search(k){
+  if(busy||addressBusy)return;
+  const input=$(k+"Address"),q=input.value.trim(),out=$(k+"Results");
+  out.replaceChildren();
+  if(q.length<3){out.textContent="Escribe una calle, comuna o lugar (al menos 3 caracteres).";return}
+  addressBusy=true;$("searchOrigin").disabled=$("searchDest").disabled=true;
+  out.textContent="Buscando dirección…";
+  try{
+    const cacheKey=q.toLocaleLowerCase("es-CL").replace(/\s+/g," ");
+    let data=addressCache.get(cacheKey);
+    if(!data){
+      const delay=Math.max(0,1200-(Date.now()-lastAddressRequest));
+      if(delay)await new Promise(r=>setTimeout(r,delay));
+      lastAddressRequest=Date.now();
+      const params=new URLSearchParams({q,format:"jsonv2",countrycodes:"cl",limit:"5","accept-language":"es"});
+      data=await json(geocoder+"?"+params.toString(),{referrerPolicy:"strict-origin-when-cross-origin"});
+      if(!Array.isArray(data))throw Error("Respuesta de búsqueda inválida");
+      if(addressCache.size>=50)addressCache.delete(addressCache.keys().next().value);
+      addressCache.set(cacheKey,data);
+    }
+    out.replaceChildren();
+    if(!data.length){out.textContent="No se encontraron lugares. Prueba con calle y comuna, o selecciona el punto en el mapa.";return}
+    for(const f of data){
+      const lat=Number(f.lat),lon=Number(f.lon);
+      if(!Number.isFinite(lat)||!Number.isFinite(lon))continue;
+      const b=document.createElement("button");b.type="button";b.className="routecard";b.textContent=f.display_name;
+      b.onclick=()=>{if(busy)return;setPoint(k,[lat,lon],f.display_name);input.value=f.display_name;out.replaceChildren();if(!points.origin||!points.dest)map.setView([lat,lon],15)};
+      out.append(b);
+    }
+    status("Selecciona una dirección de la lista.");
+  }catch(e){out.textContent="No se pudo buscar. Intenta nuevamente o selecciona el punto en el mapa.";status("Búsqueda no disponible: "+e.message,true)}
+  finally{addressBusy=false;$("searchOrigin").disabled=$("searchDest").disabled=busy}
+}
+$("originForm").onsubmit=e=>{e.preventDefault();search("origin")};
+$("destForm").onsubmit=e=>{e.preventDefault();search("dest")};
+
 function hav(a,b){const r=Math.PI/180,dl=(b[0]-a[0])*r,dp=(b[1]-a[1])*r,h=Math.sin(dp/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dl/2)**2;return 6371000*2*Math.asin(Math.min(1,Math.sqrt(h)))}
 function sampleRoute(route){
   const raw=[{s:0,t:0,c:route.geometry.coordinates[0]}];let s=0,t=0;
@@ -39,7 +77,7 @@ function sampleRoute(route){
 }
 async function elevations(samples){let all=[];for(let i=0;i<samples.length;i+=100){const batch=samples.slice(i,i+100),lat=batch.map(x=>x.c[1].toFixed(5)).join(","),lon=batch.map(x=>x.c[0].toFixed(5)).join(",");const data=await json("https://api.open-meteo.com/v1/elevation?latitude="+lat+"&longitude="+lon);if(!Array.isArray(data.elevation)||data.elevation.length!==batch.length||data.elevation.some(z=>!Number.isFinite(z)))throw Error("Elevación incompleta");all.push(...data.elevation)}for(let i=0;i<samples.length;i++)samples[i].z=i===0||i===samples.length-1?all[i]:(all[i-1]+2*all[i]+all[i+1])/4}
 function toggleBusy(v){busy=v;for(const id of ["calculate","clear","gpsBtn","originBtn","destBtn","searchOrigin","searchDest","saveSettings"])$(id).disabled=v;$("calculate").textContent=v?"Calculando…":"Calcular rutas"}
-$("calculate").onclick=async()=>{if(busy)return;if(!points.origin||!points.dest){status("Selecciona origen y destino.",true);return}let p;try{p=config();saveConfig()}catch(e){status(e.message,true);return}clearRoutes();toggleBusy(true);try{
+$("calculate").onclick=async()=>{if(busy||addressBusy)return;if(!points.origin||!points.dest){status("Selecciona origen y destino.",true);return}let p;try{p=config();saveConfig()}catch(e){status(e.message,true);return}clearRoutes();toggleBusy(true);try{
   const delay=Math.max(0,1100-(Date.now()-lastQuery));if(delay)await new Promise(r=>setTimeout(r,delay));lastQuery=Date.now();
   status("Consultando rutas de carretera…");const path=[points.origin,points.dest].map(x=>x[1]+","+x[0]).join(";");
   const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=true&steps=true&overview=full&geometries=geojson");if(data.code!=="Ok"||!data.routes?.length)throw Error("No se encontró ruta vehicular.");
