@@ -40,27 +40,50 @@ function calStatus(message,error=false){$("calStatus").textContent=message;$("ca
 function calMode(){return $("regenMode").value==="high"?"high":"standard"}
 function calApplyMode(){const p=config(),key=calSignature(p)+"|"+calMode(),v=calData.applied[key];$("regen").value=Number.isFinite(v)?Math.round(v*100):Number($("regen").value);$("calModeLabel").textContent=vehicleName(p.vehicleId)+" · Modo "+CAL_MODES[calMode()]+" · "+$("regen").value+"% · "+(Number.isFinite(v)&&Math.round(v*100)===Number($("regen").value)?"ajuste aplicado desde calibración":"valor referencial/manual")}
 function calCapture(silent=false){
- const r=routes[chosen];if(!r||busy||watch!==null){if(!silent)calStatus("Calcula una ruta antes de guardarla.",true);return false}
+ const r=routes[chosen];if(!r||r.elevationPending||busy||watch!==null){if(!silent)calStatus("Calcula una ruta antes de guardarla.",true);return false}
  if(r.result.unserved>1e-6){if(!silent)calStatus("La batería estimada no alcanza para este viaje.",true);return false}
  const snapshot=calSnapshot(r,r.p.regenMode==="high"?"high":"standard");
  const existing=calData.pending.find(x=>x.baseline===snapshot.baseline&&x.signature===snapshot.signature&&x.mode===snapshot.mode&&x.origin===snapshot.origin&&x.destination===snapshot.destination&&Math.abs(x.km-snapshot.km)<.05&&Math.abs(x.initial-snapshot.initial)<.01&&Date.now()-Date.parse(x.date)<600000);
- if(existing){if(!silent){calRender(existing.id);calStatus("Este viaje ya está guardado para ingresar el dato real.");$("calibration").scrollIntoView({behavior:"smooth",block:"start"})}return true}
+ if(existing){if(!silent){calRender(existing.id);calStatus("Este viaje ya está guardado para ingresar el dato real.");$("calibration").scrollIntoView({behavior:"smooth",block:"start"})}return existing.id}
  if(calData.pending.length>=30){if(!silent)calStatus("Completa o elimina un viaje pendiente antes de guardar otro.",true);return false}
  calData.pending.unshift(snapshot);const ok=calSave();calRender(snapshot.id);
  calStatus(ok?"Viaje guardado. Completa los datos reales al llegar.":"No se pudo guardar localmente; no cierres la app.",!ok);
- if(!silent)$("calibration").scrollIntoView({behavior:"smooth",block:"start"});return ok
+ if(!silent)$("calibration").scrollIntoView({behavior:"smooth",block:"start"});return snapshot.id
 }
+function calMarkRerouted(id){const s=calData.pending.find(x=>x.id===id);if(s){s.rerouted=true;calSave()}}
+function calOpenTrip(id,message){calRender(id);if(message)calStatus(message);$("calibration").scrollIntoView({behavior:"smooth",block:"start"});}
+function calComparison(s,actual,km,final){
+ const delta=actual===null?null:actual-s.predicted;
+ return {theory:s.predicted,actual,delta,pct:delta!==null&&Math.abs(s.predicted)>.05?100*delta/Math.abs(s.predicted):null,theoryAvg:s.predicted/(s.plannedKm||s.km)*100,realAvg:actual===null||!(km>0)?null:actual/km*100,theorySoc:s.arrival,realSoc:final,km,plannedKm:s.plannedKm||s.km}
+}
+function calPaintComparison(s,result){
+ const box=$("calComparison");box.hidden=!s;if(!s)return;
+ const c=calComparison(s,result?.actual??null,result?.km??null,result?.final??null),v=(x,n=2)=>Number.isFinite(x)?fmt(x,n):"—",signed=x=>Number.isFinite(x)?(x>0?"+":"")+fmt(x,2):"—";
+ $("compareTheory").textContent=v(c.theory)+" kWh";$("compareReal").textContent=Number.isFinite(c.actual)?v(c.actual)+" kWh":"—";
+ $("compareDelta").textContent=c.delta===null?"—":signed(c.delta)+" kWh"+(c.pct===null?"":" ("+(c.pct>0?"+":"")+fmt(c.pct,1)+"%)");
+ $("compareAvgTheory").textContent=v(c.theoryAvg,1);$("compareAvgReal").textContent=v(c.realAvg,1);
+ $("compareSocTheory").textContent=v(c.theorySoc,1)+"%";$("compareSocReal").textContent=c.realSoc===null?"—":v(c.realSoc,1)+"%";
+ $("compareKmTheory").textContent=v(c.plannedKm,1);$("compareKmReal").textContent=v(c.km,1);
+ $("compareNote").textContent=s.rerouted?"Ruta original frente al viaje real con desvío: solo referencia.":result&&!result.comparable?"La distancia difiere de la planificada: comparación orientativa.":c.delta===null?"Ingresa los datos del tablero para ver la diferencia.":"Diferencia = real − teórico. El resultado depende de la ruta, tráfico y mediciones.";
+}
+function calReadForm(s){
+ if(!$("calValue").value.trim()||!$("calKm").value.trim())throw Error("Completa el consumo y la distancia reales.");
+ const initial=Number($("calInitial").value);if(!$("calInitial").value.trim()||!Number.isFinite(initial)||initial<0||initial>100)throw Error("Batería inicial entre 0 y 100%.");
+ const result=calActual({...s,initial},$("calMethod").value,Number($("calValue").value),Number($("calKm").value),$("calFinal").value===""?null:Number($("calFinal").value));
+ return {...result,realInitial:initial,comparable:result.comparable&&Math.abs(initial-s.initial)<=1&&!s.rerouted}
+}
+function calLiveComparison(){const s=calSelected();if(!s)return;try{calPaintComparison(s,calReadForm(s))}catch{calPaintComparison(s,null)}}
 function calSelected(){return calData.pending.find(x=>x.id===$("calPending").value)}
-function calShowSelected(){const s=calSelected();$("calForm").hidden=!s;$("calPendingDelete").disabled=!s;if(!s){$("calPreview").textContent="No hay viajes pendientes.";return}
+function calShowSelected(){const s=calSelected();$("calForm").hidden=!s;$("calPendingDelete").disabled=!s;if(!s){$("calPreview").textContent="No hay viajes pendientes. Calcula una ruta o inicia navegación para guardar un viaje.";if(!calData.records.length)calPaintComparison(null);return}
  $("calPreview").textContent=s.origin+" → "+s.destination+" · "+fmt(s.km,1)+" km · "+fmt(s.predicted,2)+" kWh estimados · "+CAL_MODES[s.mode]+" · batería inicial "+fmt(s.initial,1)+"%";
- $("calKm").value="";$("calKm").placeholder=s.km.toFixed(2)+" (estimado)";$("calValue").value="";$("calFinal").value="";$("calSame").checked=false
+ $("calInitial").value=s.initial.toFixed(1);$("calKm").value="";$("calKm").placeholder=s.km.toFixed(2)+" (estimado)";$("calValue").value="";$("calFinal").value="";$("calSame").checked=false;$("calSame").disabled=!!s.rerouted;calPaintComparison(s,null)
 }
 function calRender(selected){
- const old=selected||$("calPending").value;const out=$("calPending");out.replaceChildren();for(const s of calData.pending){const o=document.createElement("option");o.value=s.id;o.textContent=new Date(s.date).toLocaleDateString("es-CL")+" · "+(s.vehicleId?vehicleName(s.vehicleId):"Vehículo anterior sin identificar")+" · "+s.destination+" · "+fmt(s.km,1)+" km";out.append(o)}
+ const old=selected||$("calPending").value;$("tripPendingCount").textContent=String(calData.pending.length);$("calEmpty").hidden=calData.pending.length>0;const out=$("calPending");out.replaceChildren();for(const s of calData.pending){const o=document.createElement("option");o.value=s.id;o.textContent=new Date(s.date).toLocaleDateString("es-CL")+" · "+(s.vehicleId?vehicleName(s.vehicleId):"Vehículo anterior sin identificar")+" · "+s.destination+" · "+fmt(s.km,1)+" km";out.append(o)}
  if(calData.pending.some(x=>x.id===old))out.value=old;calShowSelected();
  const rows=$("calHistory");rows.replaceChildren();
- for(const r of calData.records.slice(0,100)){const row=document.createElement("div");row.className="entry";const b=document.createElement("b"),detail=document.createElement("small"),del=document.createElement("button");b.textContent=r.destination+" · "+fmt(r.km,1)+" km · "+(r.vehicleId?vehicleName(r.vehicleId):"Vehículo anterior sin identificar");detail.textContent=CAL_MODES[r.mode]+" · simulado "+fmt(r.predicted,2)+" kWh · real "+fmt(r.actual,2)+" kWh · diferencia "+fmt(r.actual-r.predicted,2)+" kWh"+(!r.comparable||!r.sameRoute?" · solo referencia":"");del.className="ghost";del.textContent="Eliminar";del.onclick=()=>{if(!confirm("¿Eliminar este registro real?"))return;calData.records=calData.records.filter(x=>x.id!==r.id);calSave();calRender()};row.append(b,detail,del);rows.append(row)}
- if(!calData.records.length)rows.textContent="Todavía no hay mediciones reales.";
+ for(const r of calData.records.slice(0,100)){const row=document.createElement("div");row.className="entry";const b=document.createElement("b"),detail=document.createElement("small"),del=document.createElement("button");b.textContent=r.destination+" · "+fmt(r.km,1)+" km · "+(r.vehicleId?vehicleName(r.vehicleId):"Vehículo anterior sin identificar");detail.textContent=CAL_MODES[r.mode]+" · simulado "+fmt(r.predicted,2)+" kWh · real "+fmt(r.actual,2)+" kWh · diferencia "+fmt(r.actual-r.predicted,2)+" kWh"+(!r.comparable||!r.sameRoute?" · solo referencia":"");del.className="ghost";del.textContent="Eliminar";del.onclick=()=>{if(!confirm("¿Eliminar este registro real?"))return;calData.records=calData.records.filter(x=>x.id!==r.id);calSave();calRender()};const view=document.createElement("button");view.type="button";view.className="ghost";view.textContent="Ver comparación";view.onclick=()=>{calPaintComparison(r,r);$("calComparison").scrollIntoView({behavior:"smooth",block:"center"})};row.append(b,detail,view,del);rows.append(row)}
+ if(!calData.records.length)rows.textContent="Todavía no hay mediciones reales.";else if(!calSelected())calPaintComparison(calData.records[0],calData.records[0]);
  calRefreshFit()
 }
 function calRefreshFit(){
@@ -70,16 +93,15 @@ function calRefreshFit(){
  $("calApply").disabled=fit.recommendation===null;$("calApply").dataset.value=fit.recommendation??"";
  $("calReset").disabled=!Object.keys(calData.applied).some(k=>{try{return k.startsWith(calSignature(config())+"|")}catch{return false}})&&Number($("regen").value)===65
 }
-function calMethodUI(){const method=$("calMethod").value;$("calValueLabel").textContent=method==="soc"?"Batería final real (%)":method==="average"?"Consumo medio del auto (kWh/100 km)":"Energía neta real (kWh)";$("calFinalWrap").hidden=method==="soc";$("calValue").value=""}
+function calMethodUI(){const method=$("calMethod").value;$("calValueLabel").textContent=method==="soc"?"Batería final real (%)":method==="average"?"Consumo medio del auto (kWh/100 km)":"Energía neta real (kWh)";$("calFinalWrap").hidden=method==="soc";$("calValue").value="";calLiveComparison()}
 $("calPending").onchange=calShowSelected;$("calMethod").onchange=calMethodUI;
 $("calForm").onsubmit=e=>{e.preventDefault();const s=calSelected();if(!s)return;try{
- if(!$("calValue").value.trim()||!$("calKm").value.trim())throw Error("Completa el consumo y la distancia reales.");
- const result=calActual(s,$("calMethod").value,Number($("calValue").value),Number($("calKm").value),$("calFinal").value===""?null:Number($("calFinal").value));
+ const result=calReadForm(s);
  if(calData.records.length>=100)throw Error("Elimina un registro antiguo para continuar.");
- calData.records.unshift({...s,...result,sameRoute:$("calSame").checked});calData.pending=calData.pending.filter(x=>x.id!==s.id);const ok=calSave();calRender();calStatus(ok?"Medición guardada. "+(result.comparable?"":"Distancia diferente: registro solo referencial."):"No fue posible guardar permanentemente.",!ok)
+ const record={...s,...result,km:result.km,plannedKm:s.km,sameRoute:$("calSame").checked&&!s.rerouted};calData.records.unshift(record);calData.pending=calData.pending.filter(x=>x.id!==s.id);const ok=calSave();calRender();calPaintComparison(record,record);calStatus(ok?"Medición guardada. "+(result.comparable?"":"Registro solo referencial por diferencia de ruta, distancia o batería inicial."):"No fue posible guardar permanentemente.",!ok)
  }catch(e){calStatus(e.message,true)}};
 $("calPendingDelete").onclick=()=>{const s=calSelected();if(s&&confirm("¿Eliminar este viaje pendiente?")){calData.pending=calData.pending.filter(x=>x.id!==s.id);calSave();calRender()}};
-$("calCapture").onclick=()=>calCapture();
+$("calCapture").onclick=()=>calCapture();$("tripQuick").onclick=()=>calOpenTrip(null,"Selecciona un viaje pendiente o revisa tus comparaciones.");for(const id of ["calInitial","calKm","calValue","calFinal"])$(id).addEventListener("input",calLiveComparison);
 for(const id of ["openWaze","openGoogleMaps","openAppleMaps"])$(id).addEventListener("click",()=>calCapture(true));
 $("calApply").onclick=()=>{if(busy||watch!==null)return;const p=config(),fit=calFit(calData.records,calMode(),calSignature(p),p.regen);if(fit.recommendation===null)return;calData.applied[calSignature(p)+"|"+calMode()]=fit.recommendation;$("regen").value=Math.round(fit.recommendation*100);saveConfig();calSave();calApplyMode();if(routes.length)recompute();calRefreshFit();calStatus("Ajuste aplicado al modo seleccionado. No es una eficiencia oficial del fabricante.")};
 $("calReset").onclick=()=>{if(busy||watch!==null||!confirm("¿Restaurar 65% y eliminar ajustes aplicados a esta configuración? Se conservan los viajes."))return;const prefix=calSignature(config())+"|";for(const key of Object.keys(calData.applied))if(key.startsWith(prefix))delete calData.applied[key];$("regen").value=65;saveConfig();calSave();calApplyMode();if(routes.length)recompute();calRefreshFit();calStatus("Restaurado el valor referencial de 65%.")};
