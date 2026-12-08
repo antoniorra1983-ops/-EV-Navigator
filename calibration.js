@@ -11,7 +11,7 @@ function calActual(s,method,value,km,final){
  if(!Number.isFinite(km)||km<=0||!Number.isFinite(value))throw Error("Revisa la distancia y el dato real.");
  let actual;
  if(method==="soc"){if(value<0||value>100)throw Error("Batería final entre 0 y 100%.");actual=(s.initial-value)*s.capacity/100}
- else if(method==="average"){if(value<0||value>100)throw Error("Consumo medio entre 0 y 100 kWh/100 km.");actual=value*km/100}
+ else if(method==="average"){if(Math.abs(value)>100)throw Error("Revisa el consumo medio ingresado.");actual=value*km/100}
  else{if(Math.abs(value)>s.capacity)throw Error("Revisa la energía neta ingresada.");actual=value}
  if(final!==null&&(!Number.isFinite(final)||final<0||final>100))throw Error("Batería final entre 0 y 100%.");
  const comparable=Math.abs(km-s.km)<=Math.max(.3,s.km*.1);
@@ -41,7 +41,7 @@ function calCapture(silent=false){
  const r=routes[chosen];if(!r||busy||watch!==null){if(!silent)calStatus("Calcula una ruta antes de guardarla.",true);return false}
  if(r.result.unserved>1e-6){if(!silent)calStatus("La batería estimada no alcanza para este viaje.",true);return false}
  const snapshot=calSnapshot(r,r.p.regenMode==="high"?"high":"standard");
- const existing=calData.pending.find(x=>x.signature===snapshot.signature&&x.mode===snapshot.mode&&x.origin===snapshot.origin&&x.destination===snapshot.destination&&Math.abs(x.km-snapshot.km)<.05&&Math.abs(x.initial-snapshot.initial)<.01&&Date.now()-Date.parse(x.date)<600000);
+ const existing=calData.pending.find(x=>x.baseline===snapshot.baseline&&x.signature===snapshot.signature&&x.mode===snapshot.mode&&x.origin===snapshot.origin&&x.destination===snapshot.destination&&Math.abs(x.km-snapshot.km)<.05&&Math.abs(x.initial-snapshot.initial)<.01&&Date.now()-Date.parse(x.date)<600000);
  if(existing){if(!silent){calRender(existing.id);calStatus("Este viaje ya está guardado para ingresar el dato real.");$("calibration").scrollIntoView({behavior:"smooth",block:"start"})}return true}
  if(calData.pending.length>=30){if(!silent)calStatus("Completa o elimina un viaje pendiente antes de guardar otro.",true);return false}
  calData.pending.unshift(snapshot);const ok=calSave();calRender(snapshot.id);
@@ -51,7 +51,7 @@ function calCapture(silent=false){
 function calSelected(){return calData.pending.find(x=>x.id===$("calPending").value)}
 function calShowSelected(){const s=calSelected();$("calForm").hidden=!s;$("calPendingDelete").disabled=!s;if(!s){$("calPreview").textContent="No hay viajes pendientes.";return}
  $("calPreview").textContent=s.origin+" → "+s.destination+" · "+fmt(s.km,1)+" km · "+fmt(s.predicted,2)+" kWh estimados · "+CAL_MODES[s.mode]+" · batería inicial "+fmt(s.initial,1)+"%";
- $("calKm").value=s.km.toFixed(2);$("calValue").value="";$("calFinal").value="";$("calSame").checked=false
+ $("calKm").value="";$("calKm").placeholder=s.km.toFixed(2)+" (estimado)";$("calValue").value="";$("calFinal").value="";$("calSame").checked=false
 }
 function calRender(selected){
  const old=selected||$("calPending").value;const out=$("calPending");out.replaceChildren();for(const s of calData.pending){const o=document.createElement("option");o.value=s.id;o.textContent=new Date(s.date).toLocaleDateString("es-CL")+" · "+s.destination+" · "+fmt(s.km,1)+" km";out.append(o)}
