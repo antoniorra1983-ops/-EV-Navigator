@@ -24,11 +24,11 @@ function tomtomRouteShape(r){
  const anchors=progress.length>=2?progress:[{pointIndex:0,travelTimeInSeconds:0},{pointIndex:c.length-1,travelTimeInSeconds:duration}];
  let j=1,knownDistance=0;
  const samples=c.map((coord,i)=>{while(j<anchors.length-1&&anchors[j].pointIndex<i)j++;const a=anchors[j-1],b=anchors[j],f=Math.max(0,Math.min(1,(cum[i]-cum[a.pointIndex])/(cum[b.pointIndex]-cum[a.pointIndex]||1)));const s=cum[i]*scale;if(i&&limits[i]!==null)knownDistance+=(cum[i]-cum[i-1])*scale;return {c:coord,s,t:a.travelTimeInSeconds+f*(b.travelTimeInSeconds-a.travelTimeInSeconds),z:0,limit:limits[i],traffic:traffic[i]}});
- const instructions=(r.guidance?.instructions||[]).filter(x=>Number.isFinite(x.routeOffsetInMeters));const steps=instructions.map((x,i)=>({distance:Math.max(0,(instructions[i+1]?.routeOffsetInMeters??distance)-x.routeOffsetInMeters),offset:x.routeOffsetInMeters,instruction:x.message||x.maneuver||"Continúa",maneuver:{},name:""}));
+ const instructions=(r.guidance?.instructions||[]).filter(x=>Number.isFinite(x.routeOffsetInMeters));const steps=instructions.map((x,i)=>({distance:Math.max(0,(instructions[i+1]?.routeOffsetInMeters??distance)-x.routeOffsetInMeters),offset:x.routeOffsetInMeters,instruction:x.message||x.maneuver||"Continúa",maneuver:{type:x.maneuver||"",modifier:x.turnAngle>30?"right":x.turnAngle< -30?"left":""},name:x.street||""}));
  return {distance,duration,baseDuration:r.summary.noTrafficTravelTimeInSeconds??duration,geometry:{type:"LineString",coordinates:c},legs:[{steps}],samples,segments,knownDistance,issues:[...new Map(issues.map(x=>[x.text,x])).values()],provider:"TomTom",queriedAt:new Date().toISOString()}
 }
-async function getTomtomRoutes(origin,dest){
- const q=new URLSearchParams({traffic:"true",travelMode:"car",routeType:"fastest",maxAlternatives:"2",instructionsType:"text",language:"es-ES",computeTravelTimeFor:"all",routeRepresentation:"polyline"});
+async function getTomtomRoutes(origin,dest,options={}){
+ const q=new URLSearchParams({traffic:"true",travelMode:"car",routeType:"fastest",maxAlternatives:options.single?"0":"2",instructionsType:"text",language:"es-ES",computeTravelTimeFor:"all",routeRepresentation:"polyline"});
  for(const v of ["traffic","speedLimit","tollRoad","carpool","lowEmissionZone","unpaved","ferry"])q.append("sectionType",v);
  for(const v of ["travelTime","distance"])q.append("extendedRouteRepresentation",v);
  if(document.getElementById("avoidTolls").checked)q.append("avoid","tollRoads");if(document.getElementById("avoidHighways").checked)q.append("avoid","motorways");
