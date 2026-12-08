@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id), fmt=(n,d=1)=>Number(n).toLocaleString("es-CL",{minimumFractionDigits:d,maximumFractionDigits:d}), coord=p=>p[0].toFixed(5)+", "+p[1].toFixed(5);
-let map=L.map("map").setView([-33.09,-71.55],12), selectedPoint="origin", points={}, markers={}, lines=[], routes=[], chosen=0, watch=null, liveMarker=null, busy=false, lastQuery=0, history=[];
+let map=L.map("map").setView([-33.09,-71.55],12), selectedPoint="dest", points={}, markers={}, lines=[], routes=[], chosen=0, watch=null, liveMarker=null, busy=false, lastQuery=0, history=[];
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap contributors"}).addTo(map);
 const fields=["model","capacity","mass","cda","crr","eff","regen","regenKW","price","soc","aux","factor","maxSpeed","wind"];
 function storageGet(k,fallback){try{return JSON.parse(localStorage.getItem(k))??fallback}catch{return fallback}}
@@ -9,17 +9,40 @@ const saved=storageGet("ev-settings",{});for(const id of fields)if(saved[id]!=nu
 function config(){const p={};for(const id of fields.slice(1)){const e=$(id),v=Number(e.value);if(e.value===""||!Number.isFinite(v)||(e.min!==""&&v<Number(e.min))||(e.max!==""&&v>Number(e.max)))throw Error("Revisa el valor de "+e.parentNode.firstChild.textContent.trim());p[id]=v}p.eff/=100;p.regen/=100;return p}
 function saveConfig(){config();return storagePut("ev-settings",Object.fromEntries(fields.map(id=>[id,$(id).value])))}
 function status(s,error=false){$("status").textContent=s;$("status").classList.toggle("error",error)}
-function selectPoint(k){selectedPoint=k;$("maphint").textContent="Toca el mapa para seleccionar "+(k==="origin"?"el origen.":"el destino.");$("map").scrollIntoView({block:"nearest",behavior:"smooth"})}
+function selectPoint(k){if(k==="origin")cancelOriginGPS();selectedPoint=k;$("maphint").textContent="Toca el mapa para seleccionar "+(k==="origin"?"el origen.":"el destino.");$("map").scrollIntoView({block:"nearest",behavior:"smooth"})}
 function clearRoutes(){stopNav();routes=[];lines.forEach(l=>map.removeLayer(l));lines=[];$("routes").hidden=true}
-function setPoint(k,p,label){resetAddress(k);clearRoutes();points[k]=p;if(markers[k])map.removeLayer(markers[k]);markers[k]=L.circleMarker(p,{radius:9,color:"white",weight:3,fillColor:k==="origin"?"#087f65":"#d34e4e",fillOpacity:1}).addTo(map).bindTooltip(k==="origin"?"Origen":"Destino");$(k==="origin"?"originLabel":"destLabel").textContent=label||coord(p);if(points.origin&&points.dest){map.fitBounds(L.latLngBounds([points.origin,points.dest]),{padding:[35,35],maxZoom:16});status("Origen y destino seleccionados.");$("maphint").textContent="Puntos listos. Pulsa Calcular rutas."}else{selectedPoint=k==="origin"?"dest":"origin";$("maphint").textContent="Toca el mapa para seleccionar "+(selectedPoint==="dest"?"el destino.":"el origen.");status("Selecciona el punto restante.")}}
+function setPoint(k,p,label,source="manual"){if(k==="origin"){if(source!=="gps")cancelOriginGPS();originMode=source;gpsStamp=source==="gps"?Date.now():0}resetAddress(k);clearRoutes();points[k]=p;if(markers[k])map.removeLayer(markers[k]);markers[k]=L.circleMarker(p,{radius:9,color:"white",weight:3,fillColor:k==="origin"?"#087f65":"#d34e4e",fillOpacity:1}).addTo(map).bindTooltip(k==="origin"?"Origen":"Destino");$(k==="origin"?"originLabel":"destLabel").textContent=label||coord(p);if(points.origin&&points.dest){map.fitBounds(L.latLngBounds([points.origin,points.dest]),{padding:[35,35],maxZoom:16});status("Origen y destino seleccionados.");$("maphint").textContent="Puntos listos. Pulsa Calcular rutas."}else{selectedPoint=k==="origin"?"dest":"origin";$("maphint").textContent="Toca el mapa para seleccionar "+(selectedPoint==="dest"?"el destino.":"el origen.");status("Selecciona el punto restante.")}}
 map.on("click",e=>{if(!busy&&watch===null&&!document.body.classList.contains("driving"))setPoint(selectedPoint,[e.latlng.lat,e.latlng.lng])});
 $("originBtn").onclick=()=>selectPoint("origin");$("destBtn").onclick=()=>selectPoint("dest");
-$("gpsBtn").onclick=()=>{if(busy)return;if(!navigator.geolocation){status("GPS no disponible.",true);return}status("Solicitando ubicación…");navigator.geolocation.getCurrentPosition(p=>{if(!busy){setPoint("origin",[p.coords.latitude,p.coords.longitude],"Ubicación GPS");map.setView(points.origin,15)}},e=>status("No se pudo obtener GPS: "+e.message,true),{enableHighAccuracy:true,timeout:15000,maximumAge:5000})};
+let originMode="gps",gpsStamp=0,gpsToken=0,gpsPending=null,calculatingOrigin=false;
+function cancelOriginGPS(){gpsToken++;gpsPending=null}
+function locateOrigin({center=true,quiet=false}={}){
+  if(busy||watch!==null)return Promise.resolve(false);
+  if(gpsPending)return gpsPending;
+  if(!navigator.geolocation){status("GPS no disponible. Selecciona un origen manual.",true);return Promise.resolve(false)}
+  originMode="gps";const token=++gpsToken;
+  if(!points.origin)$("originLabel").textContent="Obteniendo mi ubicación…";
+  if(!quiet)status("Obteniendo tu ubicación actual…");
+  const request=new Promise(resolve=>{
+    const fail=(message)=>{if(token===gpsToken){if(!points.origin)$("originLabel").textContent="GPS no disponible · selecciona origen";status(message,true)}resolve(false)};
+    try{navigator.geolocation.getCurrentPosition(p=>{
+      if(token!==gpsToken||busy||watch!==null){resolve(false);return}
+      const c=p.coords;
+      if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude)||!Number.isFinite(c.accuracy)||c.accuracy>100){fail("Ubicación poco precisa. Activa ubicación precisa o selecciona el origen en el mapa.");return}
+      setPoint("origin",[c.latitude,c.longitude],"Mi ubicación actual · GPS (±"+Math.round(c.accuracy)+" m)","gps");
+      if(center&&!points.dest)map.setView(points.origin,15);
+      if(!points.dest)status("Origen GPS listo. Escribe tu destino.");
+      resolve(true)
+    },e=>fail(e.code===1?"Permite el acceso a ubicación en tu navegador o elige un origen manual.":"No se pudo obtener el GPS. Reintenta o elige un origen manual."),{enableHighAccuracy:true,timeout:15000,maximumAge:0})}catch{fail("No se pudo acceder al GPS. Selecciona un origen manual.")}
+  });
+  gpsPending=request;request.finally(()=>{if(gpsPending===request)gpsPending=null});return request
+}
+$("gpsBtn").onclick=()=>{if(!busy&&!calculatingOrigin){cancelOriginGPS();locateOrigin()}};
 $("settingsBtn").onclick=()=>{$("settings").hidden=!$("settings").hidden;if(!$("settings").hidden)$("settings").scrollIntoView({behavior:"smooth",block:"start"})};
 $("model").onchange=()=>{if($("model").value!=="custom")$("capacity").value=$("model").value};
 $("capacity").onchange=()=>{if($("capacity").value!==$("model").value)$("model").value="custom"};
 $("saveSettings").onclick=()=>{try{let saved=saveConfig();$("settings").hidden=true;status(saved?"Ajustes guardados. Recalcula la ruta para aplicarlos.":"Ajustes aplicados, pero no fue posible guardarlos.");if(routes.length)recompute()}catch(e){status(e.message,true)}};
-$("clear").onclick=()=>{if(busy||addressBusy)return;resetAddress("origin");resetAddress("dest");clearRoutes();Object.values(markers).forEach(m=>map.removeLayer(m));markers={};points={};$("originLabel").textContent=$("destLabel").textContent="Sin seleccionar";selectedPoint="origin";$("maphint").textContent="Toca el mapa para seleccionar el origen.";status("Busca las direcciones o selecciona dos puntos en el mapa.")};
+$("clear").onclick=()=>{if(busy||addressBusy||calculatingOrigin)return;cancelOriginGPS();originMode="gps";gpsStamp=0;resetAddress("origin");resetAddress("dest");clearRoutes();Object.values(markers).forEach(m=>map.removeLayer(m));markers={};points={};$("originLabel").textContent=$("destLabel").textContent="Sin seleccionar";selectedPoint="dest";$("maphint").textContent="Selecciona el destino o cambia el origen.";$("originLabel").textContent="Obteniendo mi ubicación…";locateOrigin()};
 async function json(url,options={}){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),25000);try{const res=await fetch(url,{...options,signal:ctrl.signal});if(!res.ok)throw Error("Servicio externo: HTTP "+res.status);return await res.json()}finally{clearTimeout(timer)}}
 let addressBusy=false,lastAddressRequest=0;
 const addressCache=new Map();
@@ -55,7 +78,7 @@ async function photonSearch(q){
   })
 }
 async function search(k){
-  if(busy||addressBusy)return;clearTimeout(suggestionTimers[k]);suggestionTokens[k]++;
+  if(busy||addressBusy)return;if(k==="origin")cancelOriginGPS();clearTimeout(suggestionTimers[k]);suggestionTokens[k]++;
   const input=$(k+"Address"),raw=input.value.trim(),city=$(k+"City").value.trim(),out=$(k+"Results");
   out.replaceChildren();
   const coordinate=raw.match(/^(-?\d{1,2}(?:\.\d+)?)[,\s]+(-?\d{1,3}(?:\.\d+)?)$/);
@@ -94,7 +117,7 @@ $("originForm").onsubmit=e=>{e.preventDefault();search("origin")};
 $("destForm").onsubmit=e=>{e.preventDefault();search("dest")};
 for(const k of ["origin","dest"]){
   $(k+"Address").addEventListener("input",()=>{
-    clearTimeout(suggestionTimers[k]);const token=++suggestionTokens[k],q=$(k+"Address").value.trim(),city=$(k+"City").value.trim(),out=$(k+"Results");out.replaceChildren();
+    if(k==="origin")cancelOriginGPS();clearTimeout(suggestionTimers[k]);const token=++suggestionTokens[k],q=$(k+"Address").value.trim(),city=$(k+"City").value.trim(),out=$(k+"Results");out.replaceChildren();
     if(!tomtomKey()||!$("autoSuggest").checked||q.length<4||busy||addressBusy)return;
     suggestionTimers[k]=setTimeout(async()=>{try{if(token!==suggestionTokens[k]||busy||addressBusy)return;const rows=await tomtomSearch([q,city].filter(Boolean).join(", "),true);if(token!==suggestionTokens[k]||busy||addressBusy||$(k+"Address").value.trim()!==q)return;out.replaceChildren();for(const r of rows.slice(0,6)){const b=document.createElement("button");b.type="button";b.className="routecard";b.textContent=r.label+(r.interpolated?" · aproximada":"");b.onclick=()=>{if(busy)return;suggestionTokens[k]++;setPoint(k,[r.lat,r.lon],r.label+(r.interpolated?" (aproximada)":""));$(k+"Address").value=r.label;out.replaceChildren();map.setView([r.lat,r.lon],16)};out.append(b)}}catch{if(token===suggestionTokens[k])out.textContent="Sugerencias no disponibles; pulsa Buscar."}},750)
   })
@@ -208,7 +231,13 @@ function sampleRoute(route){
 }
 async function elevations(samples){let all=[];for(let i=0;i<samples.length;i+=100){const batch=samples.slice(i,i+100),lat=batch.map(x=>x.c[1].toFixed(5)).join(","),lon=batch.map(x=>x.c[0].toFixed(5)).join(",");const data=await json("https://api.open-meteo.com/v1/elevation?latitude="+lat+"&longitude="+lon);if(!Array.isArray(data.elevation)||data.elevation.length!==batch.length||data.elevation.some(z=>!Number.isFinite(z)))throw Error("Elevación incompleta");all.push(...data.elevation)}for(let i=0;i<samples.length;i++)samples[i].z=i===0||i===samples.length-1?all[i]:(all[i-1]+2*all[i]+all[i+1])/4}
 function toggleBusy(v){busy=v;for(const id of ["calculate","clear","gpsBtn","originBtn","destBtn","searchOrigin","searchDest","saveSettings"])$(id).disabled=v;$("calculate").textContent=v?"Calculando…":"Calcular rutas"}
-$("calculate").onclick=async()=>{if(busy||addressBusy)return;if(!points.origin||!points.dest){status("Selecciona origen y destino.",true);return}let p;try{p=config();saveConfig()}catch(e){status(e.message,true);return}clearRoutes();toggleBusy(true);try{
+$("calculate").onclick=async()=>{if(busy||addressBusy||calculatingOrigin)return;if(!points.dest){status("Selecciona el destino.",true);return}
+  if(originMode==="gps"&&(!points.origin||Date.now()-gpsStamp>30000||gpsPending)){
+    calculatingOrigin=true;$("calculate").disabled=true;
+    let ok=false;try{ok=await locateOrigin({center:false})}finally{calculatingOrigin=false;$("calculate").disabled=false}
+    if(!ok&&originMode==="gps")return;
+  }
+  if(busy||addressBusy)return;if(!points.origin){status("Selecciona el origen o activa el GPS.",true);return}let p;try{p=config();saveConfig()}catch(e){status(e.message,true);return}clearRoutes();toggleBusy(true);try{
   const delay=Math.max(0,1100-(Date.now()-lastQuery));if(delay)await new Promise(r=>setTimeout(r,delay));lastQuery=Date.now();
   status("Consultando rutas de carretera…");const path=[points.origin,points.dest].map(x=>x[1]+","+x[0]).join(";");
   let available;if(tomtomKey()){available=await getTomtomRoutes(points.origin,points.dest)}else{const data=await json("https://router.project-osrm.org/route/v1/driving/"+path+"?alternatives=true&steps=true&overview=full&geometries=geojson");if(data.code!=="Ok"||!data.routes?.length)throw Error("No se encontró ruta vehicular.");available=data.routes}
@@ -263,4 +292,4 @@ history=storageGet("ev-history",[]);if(!Array.isArray(history))history=[];
 function showHistory(){const el=$("history");el.replaceChildren();if(!history.length){el.textContent="Todavía no hay viajes guardados.";return}history.forEach((h,i)=>{const row=document.createElement("div");row.className="entry";const title=document.createElement("b"),sub=document.createElement("small"),del=document.createElement("button");title.textContent=h.date+" · "+fmt(h.km)+" km · "+fmt(h.kwh,2)+" kWh";sub.textContent="Batería inicial "+fmt(h.soc,0)+" % · llegada proyectada "+fmt(h.arrival,1)+" %";del.textContent="Eliminar";del.className="ghost";del.onclick=()=>{history.splice(i,1);storagePut("ev-history",history);showHistory()};row.append(title,sub,del);el.append(row)})}
 $("saveTrip").onclick=()=>{const r=routes[chosen];if(!r)return;history.unshift({date:new Date().toLocaleString("es-CL"),km:r.route.distance/1000,kwh:r.result.draw,soc:r.p.soc,arrival:r.result.soc});history=history.slice(0,100);const ok=storagePut("ev-history",history);showHistory();status(ok?"Estimación guardada en este dispositivo.":"No se pudo persistir el historial.")};
 $("deleteHistory").onclick=()=>{if(confirm("¿Eliminar todo el historial local?")){history=[];storagePut("ev-history",history);showHistory()}};
-showHistory();if(tomtomKey())verifyTomtom();if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+showHistory();document.addEventListener("DOMContentLoaded",()=>{if(originMode==="gps"&&!points.origin)locateOrigin({quiet:true})});if(tomtomKey())verifyTomtom();if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
