@@ -3,8 +3,9 @@ function simulate(points,p){
   const trace=[{km:0,alt:points[0].z,soc:p.soc,kwh:0,speed:0}];
   for(let i=1;i<points.length;i++){
     const a=points[i-1],b=points[i],d=b.s-a.s;if(d<=0)continue;
-    const t=Math.max(0.1,(b.t-a.t)/p.factor);
-    const v=Math.min(p.maxSpeed/3.6,d/t);
+    const t=Math.max(0.1,(b.t-a.t)/(Number.isFinite(b.traffic)?Math.min(1,p.factor):p.factor));
+    const limit=Number.isFinite(b.limit)&&b.limit>0?b.limit/3.6:Infinity;
+    const v=Math.min(p.maxSpeed/3.6,d/t,limit);
     const dt=Math.max(t,d/Math.max(v,0.1));
     const dz=b.z-a.z;up+=Math.max(0,dz);down+=Math.max(0,-dz);
     const slope=Math.atan2(dz,d),air=0.5*1.225*p.cda*(v+p.wind/3.6)*Math.abs(v+p.wind/3.6);
