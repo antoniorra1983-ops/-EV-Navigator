@@ -16,7 +16,7 @@ function tomtomRouteShape(r){
   if(s.sectionType==="SPEED_LIMIT"&&s.maxSpeedLimitInKmh>0)for(let i=a+1;i<=b;i++)limits[i]=s.maxSpeedLimitInKmh;
   if(s.sectionType==="TRAFFIC"){for(let i=a+1;i<=b;i++)if(Number.isFinite(s.effectiveSpeedInKmh)&&s.effectiveSpeedInKmh>=0)traffic[i]=s.effectiveSpeedInKmh;
    const text=(categories[s.simpleCategory]||s.simpleCategory||"Incidencia vial")+(s.delayInSeconds>0?" · demora "+Math.round(s.delayInSeconds/60)+" min":"");issues.push({text,severity:s.magnitudeOfDelay>=3?"alta":"informada"});
-   segments.push({coords:c.slice(a,b+1),incident:s.simpleCategory!=="JAM",traffic:s.effectiveSpeedInKmh,base:Math.max(1,s.effectiveSpeedInKmh||1)*2})}
+   segments.push({coords:c.slice(a,b+1),incident:s.simpleCategory!=="JAM",traffic:s.effectiveSpeedInKmh,congestion:s.simpleCategory==="JAM"})}
   if(["TOLL_ROAD","CARPOOL","LOW_EMISSION_ZONE","UNPAVED","FERRY"].includes(s.sectionType))issues.push({text:({TOLL_ROAD:"Tramo con peaje",CARPOOL:"Tramo con restricción de ocupación",LOW_EMISSION_ZONE:"Zona de bajas emisiones",UNPAVED:"Camino sin pavimentar",FERRY:"Transbordador"})[s.sectionType],severity:"informada"})
  }
  const progress=(r.progress||[]).filter(x=>Number.isFinite(x.pointIndex)&&Number.isFinite(x.travelTimeInSeconds)).sort((a,b)=>a.pointIndex-b.pointIndex);
